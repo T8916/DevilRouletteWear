@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 文字缩放百分比，Android 资源不支持 float 类型，用 integer 表示 -->
+    <integer name="text_scale_pct">100</integer>
+</resources>

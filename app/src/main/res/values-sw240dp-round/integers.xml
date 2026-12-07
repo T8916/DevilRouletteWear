@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <item name="text_scale" type="float">1.12</item>
+    <integer name="text_scale_pct">108</integer>
 </resources>

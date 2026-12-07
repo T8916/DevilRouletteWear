@@ -29,12 +29,30 @@ DevilRouletteWear/
 └── ../versions/                     # 工作目录下的历史版本归档
 ```
 
-## 构建
+## 直接安装（无需自己构建）
 
-本目录没有附带 Gradle Wrapper 的 `.jar`（二进制）。用 Android Studio 打开工程目录即可自动补齐并构建；命令行用户可先执行一次 `gradle wrapper` 生成 wrapper。
+工程根目录下已有签名 APK：**`app-release-v0.1.0-signed.apk`**（42 KB，自签名，签名已校验）。传到手表或手机上直接点击安装即可。
 
-- Android Gradle Plugin 8.5.2 / Gradle 8.7 / Kotlin 1.9.24
+也可以用 adb：
+
+```bash
+adb install -r app-release-v0.1.0-signed.apk
+```
+
+WearOS 手表如果通过手机安装，可用 Wear OS 配套应用里的「侧载 APK」，或在手表上开启开发者选项后用 adb 直连安装。
+
+签名信息：
+
+- keystore：`app/devilroulette-release.jks`（已在 `.gitignore` 中排除，不会进版本库）
+- 别名：`devilroulette`，store/ key 密码均为 `devilroulette2026`
+- 证书：CN=DevilRouletteWear，自签名，有效期 10000 天
+
+## 从源码构建
+
+本机已完成真实编译：Android Gradle Plugin 8.5.2 / Gradle 8.7 / JDK 17 / Android SDK 34，命令为 `gradle assembleRelease`。用 Android Studio 打开工程目录同样可以直接构建，签名配置已写入 `app/build.gradle.kts`。
+
 - compileSdk 34，minSdk 23，targetSdk 34
+- Gradle Wrapper 的 `.jar` 二进制未随工程提供；命令行用户需先执行一次 `gradle wrapper`。
 
 ## 操作
 

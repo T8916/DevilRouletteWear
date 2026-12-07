@@ -103,7 +103,7 @@ class GameView(context: Context) : View(context) {
         cy = h / 2f
 
         val margin = resources.getDimension(R.dimen.safe_margin)
-        textScale = resources.getFloat(R.float.text_scale)
+        textScale = resources.getInteger(R.integer.text_scale_pct) / 100f
         minControl = resources.getDimension(R.dimen.control_min)
 
         val usableRadius = max(40f, min(w, h) / 2f - margin)
