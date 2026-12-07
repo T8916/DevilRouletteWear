@@ -66,6 +66,12 @@ class GameEngine(seed: Int? = null) {
     var sawArmed: Boolean = false
         private set
 
+    /** 最近一发的伤害与受害者，供界面触发红屏/倒地动画；0 表示空弹。 */
+    var lastDamage: Int = 0
+        private set
+    var lastVictim: Int = -1
+        private set
+
     val items: MutableMap<ItemType, Int> = HashMap()
 
     companion object {
@@ -187,6 +193,9 @@ class GameEngine(seed: Int? = null) {
         } else {
             0
         }
+
+        lastDamage = damage
+        lastVictim = if (shooterIsPlayer xor targetSelf) TURN_DEALER else TURN_PLAYER
 
         if (damage > 0) {
             victim.hp = maxOf(0, victim.hp - damage)

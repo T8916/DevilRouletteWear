@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 圆形手表：加大安全边距，把内容收进内切圆，避开表盘外缘与下巴 -->
-    <dimen name="safe_margin">30dp</dimen>
-    <dimen name="control_min">52dp</dimen>
+    <!-- 圆形手表：v0.1.2 收紧边距，把内容放大到接近内切正方形，解决“太小”问题 -->
+    <dimen name="safe_margin">8dp</dimen>
+    <dimen name="control_min">34dp</dimen>
 </resources>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 大屏圆形手表：sw 优先级高于 round，必须显式组合限定符，否则圆表安全边距会被覆盖 -->
-    <dimen name="safe_margin">34dp</dimen>
-    <dimen name="control_min">58dp</dimen>
+    <!-- 大屏圆形手表：sw 优先级高于 round，必须显式组合限定符 -->
+    <dimen name="safe_margin">10dp</dimen>
+    <dimen name="control_min">38dp</dimen>
 </resources>

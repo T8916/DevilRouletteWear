@@ -1,13 +1,62 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 启动图标：恶魔头像（双角、尖耳、发光竖瞳、獠牙） -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- 左角 -->
     <path
-        android:fillColor="#FFE23B3B"
-        android:pathData="M22,54 A32,32 0 1,1 86,54 A32,32 0 1,1 22,54 Z" />
+        android:fillColor="#FFD9C7A3"
+        android:pathData="M40,34 C30,28 24,15 30,9 C36,16 44,20 48,26 Z" />
+    <!-- 右角 -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M46,54 A8,8 0 1,1 62,54 A8,8 0 1,1 46,54 Z" />
+        android:fillColor="#FFD9C7A3"
+        android:pathData="M68,34 C78,28 84,15 78,9 C72,16 64,20 60,26 Z" />
+    <!-- 尖耳 -->
+    <path
+        android:fillColor="#FF5A1824"
+        android:pathData="M31,51 L18,42 L28,64 Z" />
+    <path
+        android:fillColor="#FF5A1824"
+        android:pathData="M77,51 L90,42 L80,64 Z" />
+    <!-- 脸 -->
+    <path
+        android:fillColor="#FF7A1F2B"
+        android:pathData="M54,26 C72,26 84,38 84,55 C84,73 71,86 54,86 C37,86 24,73 24,55 C24,38 36,26 54,26 Z" />
+    <!-- 眉骨阴影 -->
+    <path
+        android:fillColor="#FF3B0E18"
+        android:pathData="M31,48 C36,38 45,36 54,40 C63,36 72,38 77,48 C68,44 61,45 54,49 C47,45 40,44 31,48 Z" />
+    <!-- 左眼 -->
+    <path
+        android:fillColor="#FFFFC93C"
+        android:pathData="M35,50 C39,47 45,48 48,52 C45,57 39,58 35,55 Z" />
+    <!-- 右眼 -->
+    <path
+        android:fillColor="#FFFFC93C"
+        android:pathData="M73,50 C69,47 63,48 60,52 C63,57 69,58 73,55 Z" />
+    <!-- 竖瞳 -->
+    <path
+        android:fillColor="#FF3B0E18"
+        android:pathData="M40,49 L43,49 L43,55 L40,55 Z" />
+    <path
+        android:fillColor="#FF3B0E18"
+        android:pathData="M65,49 L68,49 L68,55 L65,55 Z" />
+    <!-- 鼻 -->
+    <path
+        android:fillColor="#FF3B0E18"
+        android:pathData="M54,57 L49,65 L59,65 Z" />
+    <!-- 血盆大口 -->
+    <path
+        android:fillColor="#FF2A0710"
+        android:pathData="M40,69 C46,66 62,66 68,69 C66,79 61,83 54,83 C47,83 42,79 40,69 Z" />
+    <!-- 獠牙 -->
+    <path
+        android:fillColor="#FFF2E9D8"
+        android:pathData="M44,69 L49,69 L46,76 Z" />
+    <path
+        android:fillColor="#FFF2E9D8"
+        android:pathData="M59,69 L64,69 L62,76 Z" />
 </vector>
