@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 大屏手表/手机：等比放大，仍走同一套虚拟坐标 -->
+    <dimen name="safe_margin">22dp</dimen>
+    <dimen name="control_min">56dp</dimen>
+</resources>

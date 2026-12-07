@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">恶魔轮盘·腕上版</string>
+    <string name="you">你</string>
+    <string name="dealer">荷官</string>
+    <string name="shoot_self">打自己</string>
+    <string name="shoot_dealer">打荷官</string>
+    <string name="confirm">继续</string>
+    <string name="restart">再来一局</string>
+</resources>

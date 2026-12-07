@@ -1,0 +1,3 @@
+-keepattributes *Annotation*
+-keep class com.devilroulette.wear.** { *; }
+-dontwarn kotlin.**

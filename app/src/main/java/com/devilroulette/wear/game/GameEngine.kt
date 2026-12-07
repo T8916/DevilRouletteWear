@@ -1,0 +1,254 @@
+package com.devilroulette.wear.game
+
+import kotlin.random.Random
+
+/** 弹种：实弹会造成伤害，空弹不会。 */
+enum class Shell(val label: String) {
+    LIVE("实弹"),
+    BLANK("空弹")
+}
+
+/** 五种道具，顺序与界面底部道具栏一一对应。 */
+enum class ItemType(val label: String) {
+    BEER("啤酒"),
+    CIGARETTE("香烟"),
+    SAW("手锯"),
+    INVERTER("逆变器"),
+    GLASS("放大镜")
+}
+
+/** 对局阶段：开局展示 → 瞄准 → 结果 → 下一局 / 终局。 */
+enum class Phase {
+    ROUND_INTRO,
+    AIM,
+    RESULT,
+    GAME_OVER
+}
+
+data class Player(var hp: Int) {
+    val alive: Boolean get() = hp > 0
+}
+
+/**
+ * 《恶魔轮盘》核心规则引擎。
+ *
+ * 纯 Kotlin 逻辑，不依赖 Android 框架，因此可以脱离界面单独测试。
+ * 所有随机性走同一个 Random 实例，便于用固定种子复现对局。
+ */
+class GameEngine(seed: Int? = null) {
+
+    private val rng: Random = seed?.let { Random(it) } ?: Random.Default
+
+    var round: Int = 1
+        private set
+    var player: Player = Player(MAX_HP)
+        private set
+    var dealer: Player = Player(MAX_HP)
+        private set
+    var turn: Int = TURN_PLAYER
+        private set
+    var phase: Phase = Phase.ROUND_INTRO
+        private set
+    var message: String = ""
+        private set
+
+    /** 尚未发射的弹，index 0 是下一发。 */
+    val chamber: MutableList<Shell> = ArrayList(MAX_CHAMBER)
+
+    /** 已发射的弹，按时间顺序保存，用于界面展示已知弹种。 */
+    val history: MutableList<Shell> = ArrayList(MAX_CHAMBER)
+
+    /** 放大镜效果：仅对当前这一发有效。 */
+    var revealed: Boolean = false
+        private set
+
+    /** 手锯效果：仅对玩家下一次实弹生效，发射后清空。 */
+    var sawArmed: Boolean = false
+        private set
+
+    val items: MutableMap<ItemType, Int> = HashMap()
+
+    companion object {
+        const val MAX_HP = 4
+        const val TURN_PLAYER = 0
+        const val TURN_DEALER = 1
+        const val MAX_CHAMBER = 8
+    }
+
+    init {
+        startRound()
+    }
+
+    private fun startRound() {
+        chamber.clear()
+        history.clear()
+
+        val liveCount = 1 + round          // 第 1 局 2 实弹，之后逐局加难
+        val blankCount = 2
+        repeat(liveCount) { chamber.add(Shell.LIVE) }
+        repeat(blankCount) { chamber.add(Shell.BLANK) }
+        chamber.shuffle(rng)
+
+        revealed = false
+        sawArmed = false
+        phase = Phase.ROUND_INTRO
+        message = "第 $round 局 · ${liveCount} 实 / ${blankCount} 空"
+
+        items.clear()
+        val itemCount = minOf(1 + round, MAX_CHAMBER - 3)
+        repeat(itemCount) {
+            val types = ItemType.values()
+            val type = types[rng.nextInt(types.size)]
+            items[type] = (items[type] ?: 0) + 1
+        }
+
+        turn = if (round == 1) {
+            TURN_PLAYER
+        } else {
+            if (rng.nextBoolean()) TURN_PLAYER else TURN_DEALER
+        }
+    }
+
+    /** 开局展示页点击后进入瞄准阶段。 */
+    fun beginRound() {
+        if (phase != Phase.ROUND_INTRO) return
+        phase = Phase.AIM
+        message = "轮到${turnName()}行动"
+    }
+
+    private fun turnName(): String =
+        if (turn == TURN_PLAYER) "你" else "荷官"
+
+    /**
+     * 使用道具。只有玩家回合、瞄准阶段才允许使用。
+     * @return 是否成功消耗了一次道具。
+     */
+    fun useItem(type: ItemType): Boolean {
+        if (phase != Phase.AIM || turn != TURN_PLAYER) return false
+        val owned = items[type] ?: 0
+        if (owned <= 0) return false
+
+        when (type) {
+            ItemType.BEER -> {
+                if (chamber.isEmpty()) return false
+                chamber.removeAt(rng.nextInt(chamber.size))
+                message = "啤酒：随机弹出一发"
+            }
+            ItemType.CIGARETTE -> {
+                if (player.hp >= MAX_HP) return false
+                player.hp += 1
+                message = "香烟：恢复 1 点体力"
+            }
+            ItemType.SAW -> {
+                sawArmed = true
+                message = "手锯：下一发实弹造成 2 点伤害"
+            }
+            ItemType.INVERTER -> {
+                if (chamber.isEmpty()) return false
+                chamber[0] = opposite(chamber[0])
+                message = "逆变器：当前弹种已反转"
+            }
+            ItemType.GLASS -> {
+                if (chamber.isEmpty()) return false
+                revealed = true
+                message = "放大镜：下一发是${chamber[0].label}"
+            }
+        }
+        items[type] = owned - 1
+        return true
+    }
+
+    private fun opposite(shell: Shell): Shell =
+        if (shell == Shell.LIVE) Shell.BLANK else Shell.LIVE
+
+    /**
+     * 开枪。
+     * @param targetSelf true 表示朝自己开枪，false 表示朝对手开枪。
+     */
+    fun fire(targetSelf: Boolean) {
+        if (phase != Phase.AIM) return
+        if (chamber.isEmpty()) {
+            nextRound()
+            return
+        }
+
+        val shell = chamber.removeAt(0)
+        history.add(shell)
+
+        val shooterIsPlayer = turn == TURN_PLAYER
+        val victim = if (targetSelf) {
+            if (shooterIsPlayer) player else dealer
+        } else {
+            if (shooterIsPlayer) dealer else player
+        }
+
+        val damage = if (shell == Shell.LIVE) {
+            if (sawArmed && shooterIsPlayer) 2 else 1
+        } else {
+            0
+        }
+
+        if (damage > 0) {
+            victim.hp = maxOf(0, victim.hp - damage)
+            message = "${shell.label}！${if (targetSelf) "自伤" else "命中"} -$damage"
+        } else {
+            message = if (targetSelf) "空弹，安全 · 继续行动" else "空弹，安全 · 换手"
+        }
+
+        sawArmed = false
+        revealed = false
+        phase = Phase.RESULT
+
+        if (!player.alive || !dealer.alive) {
+            phase = Phase.GAME_OVER
+            message = when {
+                !player.alive && !dealer.alive -> "同归于尽"
+                !dealer.alive -> "你赢了！"
+                else -> "你输了…"
+            }
+            return
+        }
+
+        // 朝自己开枪且是空弹时可以继续行动，其余情况换手。
+        if (!(shell == Shell.BLANK && targetSelf)) {
+            turn = if (turn == TURN_PLAYER) TURN_DEALER else TURN_PLAYER
+        }
+    }
+
+    /** 结果页点击后继续：弹仓打空则进入下一局，否则回到瞄准。 */
+    fun acknowledgeResult() {
+        if (phase != Phase.RESULT) return
+        if (chamber.isEmpty()) {
+            nextRound()
+            return
+        }
+        phase = Phase.AIM
+        message = "轮到${turnName()}行动"
+    }
+
+    private fun nextRound() {
+        round += 1
+        startRound()
+    }
+
+    /**
+     * 荷官行动。荷官知道当前弹种：
+     * 实弹打玩家，空弹打自己以保留回合；留 15% 概率失误，避免玩家完全被动。
+     */
+    fun dealerAct() {
+        if (phase != Phase.AIM || turn != TURN_DEALER) return
+        val current = chamber.firstOrNull() ?: return
+        val optimalSelfShot = current == Shell.BLANK
+        val targetSelf = if (rng.nextDouble() < 0.15) !optimalSelfShot else optimalSelfShot
+        fire(targetSelf)
+    }
+
+    /** 终局点击后重开整场对局。 */
+    fun reset() {
+        round = 1
+        player = Player(MAX_HP)
+        dealer = Player(MAX_HP)
+        turn = TURN_PLAYER
+        startRound()
+    }
+}

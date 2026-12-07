@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 普通方形屏幕：较小安全边距，控件可略密 -->
+    <dimen name="safe_margin">14dp</dimen>
+    <dimen name="control_min">44dp</dimen>
+</resources>
