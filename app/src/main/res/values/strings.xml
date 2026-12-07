@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">轻量级恶魔轮盘</string>
+    <string name="app_name">恶魔轻量转盘</string>
     <string name="you">你</string>
     <string name="dealer">荷官</string>
     <string name="shoot_self">打自己</string>

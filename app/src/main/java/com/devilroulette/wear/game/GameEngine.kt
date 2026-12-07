@@ -35,15 +35,23 @@ data class Player(var hp: Int) {
  * 纯 Kotlin 逻辑，不依赖 Android 框架，因此可以脱离界面单独测试。
  * 所有随机性走同一个 Random 实例，便于用固定种子复现对局。
  */
-class GameEngine(seed: Int? = null) {
+class GameEngine(seed: Int? = null, difficultyLevel: Int = 3) {
 
     private val rng: Random = seed?.let { Random(it) } ?: Random.Default
 
+    /** 单人难度 1..6，越高越难；最高档玩家只有 2 命。 */
+    var difficulty: Int = difficultyLevel.coerceIn(1, 6)
+        private set
+
+    val playerMaxHp: Int get() = PLAYER_HP[difficulty - 1]
+    val dealerMaxHp: Int get() = DEALER_HP[difficulty - 1]
+    val dealerErrorRate: Double get() = DEALER_ERROR[difficulty - 1]
+
     var round: Int = 1
         private set
-    var player: Player = Player(MAX_HP)
+    var player: Player = Player(playerMaxHp)
         private set
-    var dealer: Player = Player(MAX_HP)
+    var dealer: Player = Player(dealerMaxHp)
         private set
     var turn: Int = TURN_PLAYER
         private set
@@ -85,6 +93,12 @@ class GameEngine(seed: Int? = null) {
         const val TURN_PLAYER = 0
         const val TURN_DEALER = 1
         const val MAX_CHAMBER = 8
+        const val MAX_DIFFICULTY = 6
+
+        /** 六档：玩家血量 / 荷官血量 / 荷官失误率。 */
+        private val PLAYER_HP = intArrayOf(6, 5, 4, 4, 3, 2)
+        private val DEALER_HP = intArrayOf(3, 4, 4, 5, 6, 7)
+        private val DEALER_ERROR = doubleArrayOf(0.35, 0.28, 0.20, 0.12, 0.06, 0.0)
     }
 
     init {
@@ -95,7 +109,8 @@ class GameEngine(seed: Int? = null) {
         chamber.clear()
         history.clear()
 
-        val liveCount = 1 + round          // 第 1 局 2 实弹，之后逐局加难
+        // 第 1 局 2 实弹，之后逐局加难；第 5 档起额外加一发实弹
+        val liveCount = minOf(1 + round + if (difficulty >= 5) 1 else 0, 6)
         val blankCount = 2
         repeat(liveCount) { chamber.add(Shell.LIVE) }
         repeat(blankCount) { chamber.add(Shell.BLANK) }
@@ -162,7 +177,8 @@ class GameEngine(seed: Int? = null) {
             }
             ItemType.CIGARETTE -> {
                 val target = if (role == TURN_PLAYER) player else dealer
-                if (target.hp >= MAX_HP) return false
+                val cap = if (role == TURN_PLAYER) playerMaxHp else dealerMaxHp
+                if (target.hp >= cap) return false
                 target.hp += 1
                 message = "香烟：恢复 1 点体力"
             }
@@ -265,13 +281,13 @@ class GameEngine(seed: Int? = null) {
 
     /**
      * 荷官行动。荷官知道当前弹种：
-     * 实弹打玩家，空弹打自己以保留回合；留 15% 概率失误，避免玩家完全被动。
+     * 实弹打玩家，空弹打自己以保留回合；失误率随难度从 35% 降到 0%。
      */
     fun dealerAct() {
         if (dealerIsRemote || phase != Phase.AIM || turn != TURN_DEALER) return
         val current = chamber.firstOrNull() ?: return
         val optimalSelfShot = current == Shell.BLANK
-        val targetSelf = if (rng.nextDouble() < 0.15) !optimalSelfShot else optimalSelfShot
+        val targetSelf = if (rng.nextDouble() < dealerErrorRate) !optimalSelfShot else optimalSelfShot
         fire(targetSelf)
     }
 
@@ -282,11 +298,17 @@ class GameEngine(seed: Int? = null) {
         return true
     }
 
+    /** 切换单人难度并按新血量重开整场对局。 */
+    fun setDifficulty(level: Int) {
+        difficulty = level.coerceIn(1, MAX_DIFFICULTY)
+        reset()
+    }
+
     /** 终局点击后重开整场对局。 */
     fun reset() {
         round = 1
-        player = Player(MAX_HP)
-        dealer = Player(MAX_HP)
+        player = Player(playerMaxHp)
+        dealer = Player(dealerMaxHp)
         turn = TURN_PLAYER
         startRound()
     }

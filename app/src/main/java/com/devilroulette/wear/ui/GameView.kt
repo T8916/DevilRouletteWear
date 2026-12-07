@@ -47,7 +47,7 @@ class GameView(context: Context) : View(context), NetSession.Listener {
         MENU_START, MENU_NETWORK, MENU_TUTORIAL, MENU_SETTINGS, MENU_ABOUT,
         TUT_PREV, TUT_NEXT, TUT_BACK,
         ABOUT_BACK,
-        SET_SOUND, SET_VIBRATE, SET_NICK, SET_ABOUT, SET_BACK,
+        SET_SOUND, SET_VIBRATE, SET_NICK, SET_DIFFICULTY, SET_BG, SET_ABOUT, SET_BACK,
         NET_HOST, NET_JOIN, NET_BACK, NET_HOST0, NET_HOST1, NET_HOST2, NET_HOST3,
         GAME_BACK, SELF, DEALER, CONFIRM,
         ITEM0, ITEM1, ITEM2, ITEM3, ITEM4
@@ -59,6 +59,8 @@ class GameView(context: Context) : View(context), NetSession.Listener {
         val turn: Int,
         val playerHp: Int,
         val dealerHp: Int,
+        val playerMaxHp: Int,
+        val dealerMaxHp: Int,
         val message: String,
         val chamber: List<Shell>,
         val history: List<Shell>,
@@ -152,8 +154,8 @@ class GameView(context: Context) : View(context), NetSession.Listener {
     // endregion
 
     companion object {
-        const val APP_VERSION = "v0.1.3d"
-        const val APP_NAME = "轻量级恶魔轮盘"
+        const val APP_VERSION = "v1.0.0"
+        const val APP_NAME = "恶魔轻量转盘"
         const val DEVELOPER = "巴西烤龟 & WorkBuddy"
         private const val TUTORIAL_PAGES = 4
         private const val FX_DURATION = 780L
@@ -179,6 +181,7 @@ class GameView(context: Context) : View(context), NetSession.Listener {
 
     init {
         sound.enabled = settings.soundOn
+        applyTheme()
     }
 
     // region 生命周期与自适应布局
@@ -204,10 +207,7 @@ class GameView(context: Context) : View(context), NetSession.Listener {
         contentTop = (h - contentH) / 2f
         unit = min(contentW, contentH)
         linePaint.strokeWidth = max(1f, unit * 0.006f)
-        bgPaint.shader = RadialGradient(
-            w / 2f, h * 0.40f, max(w, h) * 0.78f,
-            0xFF3A1018.toInt(), BG, Shader.TileMode.CLAMP
-        )
+        applyTheme()
         relayout()
     }
 
@@ -231,11 +231,13 @@ class GameView(context: Context) : View(context), NetSession.Listener {
             }
             Screen.ABOUT -> setNorm(Action.ABOUT_BACK, 0.5f, 0.91f, 0.42f, 0.075f)
             Screen.SETTINGS -> {
-                setNorm(Action.SET_SOUND, 0.5f, 0.28f, 0.62f, 0.075f)
-                setNorm(Action.SET_VIBRATE, 0.5f, 0.42f, 0.62f, 0.075f)
-                setNorm(Action.SET_NICK, 0.5f, 0.56f, 0.62f, 0.075f)
-                setNorm(Action.SET_ABOUT, 0.5f, 0.70f, 0.50f, 0.070f)
-                setNorm(Action.SET_BACK, 0.5f, 0.86f, 0.42f, 0.075f)
+                setNorm(Action.SET_SOUND, 0.5f, 0.19f, 0.72f, 0.070f)
+                setNorm(Action.SET_VIBRATE, 0.5f, 0.29f, 0.72f, 0.070f)
+                setNorm(Action.SET_NICK, 0.5f, 0.39f, 0.72f, 0.070f)
+                setNorm(Action.SET_DIFFICULTY, 0.5f, 0.49f, 0.72f, 0.070f)
+                setNorm(Action.SET_BG, 0.5f, 0.59f, 0.72f, 0.070f)
+                setNorm(Action.SET_ABOUT, 0.5f, 0.70f, 0.56f, 0.065f)
+                setNorm(Action.SET_BACK, 0.5f, 0.87f, 0.42f, 0.070f)
             }
             Screen.NETWORK -> {
                 setNorm(Action.NET_HOST, 0.5f, 0.70f, 0.62f, 0.075f)
@@ -290,6 +292,8 @@ class GameView(context: Context) : View(context), NetSession.Listener {
                 turn = snap.turn,
                 playerHp = snap.playerHp,
                 dealerHp = snap.dealerHp,
+                playerMaxHp = snap.playerMaxHp,
+                dealerMaxHp = snap.dealerMaxHp,
                 message = snap.message,
                 chamber = GameStateCodec.shells(snap, 0),
                 history = GameStateCodec.shells(snap, 1),
@@ -305,6 +309,8 @@ class GameView(context: Context) : View(context), NetSession.Listener {
             turn = engine.turn,
             playerHp = engine.player.hp,
             dealerHp = engine.dealer.hp,
+            playerMaxHp = engine.playerMaxHp,
+            dealerMaxHp = engine.dealerMaxHp,
             message = engine.message,
             chamber = engine.chamber,
             history = engine.history,
@@ -359,31 +365,133 @@ class GameView(context: Context) : View(context), NetSession.Listener {
         canvas.drawText(text, r.centerX(), r.centerY() + s(0.014f), buttonTextPaint)
     }
 
-    // region 赌场桌面主题背景
+    // region 主题背景（三套，全部矢量绘制，无位图）
+    private fun applyTheme() {
+        if (width <= 0 || height <= 0) return
+        val inner: Int
+        val outer: Int
+        when (settings.background) {
+            0 -> { inner = 0xFF3A1018.toInt(); outer = BG }
+            1 -> { inner = 0xFF4A080C.toInt(); outer = 0xFF080306.toInt() }
+            else -> { inner = 0xFF12352B.toInt(); outer = 0xFF050C0A.toInt() }
+        }
+        bgPaint.shader = RadialGradient(
+            width / 2f, height * 0.40f, max(width, height) * 0.78f,
+            inner, outer, Shader.TileMode.CLAMP
+        )
+    }
+
     private fun drawTable(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        when (settings.background) {
+            0 -> drawFeltTheme(canvas, 0xFF241318.toInt(), 0xFF3A1018.toInt(), 0xFF8A3038.toInt(), false)
+            1 -> drawInfernoTheme(canvas)
+            else -> drawFeltTheme(canvas, 0xFF2A1A0C.toInt(), 0xFF12352B.toInt(), 0xFFB08A3C.toInt(), true)
+        }
+    }
 
+    private fun drawFrame(canvas: Canvas, wood: Int, felt: Int, trim: Int) {
         val pad = unit * 0.045f
         tmpRect.set(
             contentLeft - pad, contentTop - pad,
             contentLeft + contentW + pad, contentTop + contentH + pad
         )
-        woodPaint.color = 0xFF241318.toInt()
+        woodPaint.color = wood
         canvas.drawRoundRect(tmpRect, unit * 0.10f, unit * 0.10f, woodPaint)
-
         tmpRect.inset(unit * 0.022f, unit * 0.022f)
-        feltPaint.color = 0xFF3A1018.toInt()
+        feltPaint.color = felt
         canvas.drawRoundRect(tmpRect, unit * 0.09f, unit * 0.09f, feltPaint)
-
-        linePaint.color = 0xFF8A3038.toInt()
+        linePaint.color = trim
         linePaint.strokeWidth = max(1f, unit * 0.005f)
         canvas.drawRoundRect(tmpRect, unit * 0.09f, unit * 0.09f, linePaint)
+    }
 
-        drawPentagram(canvas)
+    /** 红绒赌桌 / 黄金赌场：木框 + 台呢 + 筹码 + 扑克。 */
+    private fun drawFeltTheme(canvas: Canvas, wood: Int, felt: Int, trim: Int, gold: Boolean) {
+        drawFrame(canvas, wood, felt, trim)
+        if (gold) drawWheel(canvas) else drawPentagram(canvas)
         drawChips(canvas)
         drawCards(canvas)
+        if (gold) {
+            drawGoldSparks(canvas)
+        } else {
+            drawBlood(canvas)
+            drawCandles(canvas)
+        }
+    }
+
+    /** 血月地狱：血月、恶魔角、锁链与余烬。 */
+    private fun drawInfernoTheme(canvas: Canvas) {
+        drawFrame(canvas, 0xFF1A0A0C.toInt(), 0xFF2A0A10.toInt(), 0xFF8A2028.toInt())
+        val cx = x(0.5f)
+        val cy = y(0.31f)
+        fxPaint.color = 0x55FF3A1E.toInt()
+        canvas.drawCircle(cx, cy, s(0.24f), fxPaint)
+        fillPaint.color = 0xFFB42326.toInt()
+        canvas.drawCircle(cx, cy, s(0.16f), fillPaint)
+        fillPaint.color = 0xFF5A1015.toInt()
+        canvas.drawCircle(cx - s(0.04f), cy - s(0.03f), s(0.030f), fillPaint)
+        canvas.drawCircle(cx + s(0.05f), cy + s(0.02f), s(0.020f), fillPaint)
+
+        // 恶魔角剪影
+        fillPaint.color = 0xFF1B070A.toInt()
+        path.reset()
+        path.moveTo(cx - s(0.15f), cy - s(0.08f))
+        path.quadTo(cx - s(0.30f), cy - s(0.34f), cx - s(0.34f), cy - s(0.10f))
+        path.quadTo(cx - s(0.26f), cy - s(0.20f), cx - s(0.11f), cy - s(0.02f))
+        path.close()
+        path.moveTo(cx + s(0.15f), cy - s(0.08f))
+        path.quadTo(cx + s(0.30f), cy - s(0.34f), cx + s(0.34f), cy - s(0.10f))
+        path.quadTo(cx + s(0.26f), cy - s(0.20f), cx + s(0.11f), cy - s(0.02f))
+        path.close()
+        canvas.drawPath(path, fillPaint)
+
+        // 锁链
+        linePaint.color = 0x66B9AFA0.toInt()
+        linePaint.strokeWidth = max(1f, unit * 0.010f)
+        canvas.drawLine(x(0.02f), y(0.05f), x(0.28f), y(0.22f), linePaint)
+        canvas.drawLine(x(0.98f), y(0.05f), x(0.72f), y(0.22f), linePaint)
+        linePaint.strokeWidth = max(1f, unit * 0.005f)
         drawBlood(canvas)
-        drawCandles(canvas)
+        drawEmbers(canvas)
+    }
+
+    /** 黄金赌场的轮盘圈。 */
+    private fun drawWheel(canvas: Canvas) {
+        val cx = x(0.5f)
+        val cy = y(0.48f)
+        val r = s(0.29f)
+        linePaint.color = 0x44D6C05A.toInt()
+        linePaint.strokeWidth = max(1f, unit * 0.006f)
+        canvas.drawCircle(cx, cy, r, linePaint)
+        canvas.drawCircle(cx, cy, r * 0.72f, linePaint)
+        for (i in 0 until 8) {
+            val a = i * PI / 4f
+            canvas.drawLine(
+                cx + cos(a).toFloat() * r * 0.72f, cy + sin(a).toFloat() * r * 0.72f,
+                cx + cos(a).toFloat() * r, cy + sin(a).toFloat() * r, linePaint
+            )
+        }
+        fxPaint.color = 0x33D6C05A.toInt()
+        canvas.drawCircle(cx, cy, r * 0.18f, fxPaint)
+    }
+
+    private fun drawGoldSparks(canvas: Canvas) {
+        fillPaint.color = 0x88D6C05A.toInt()
+        for (i in 0 until 6) {
+            val u = 0.10f + (i % 3) * 0.40f
+            val v = 0.30f + (i / 3) * 0.42f
+            canvas.drawCircle(x(u), y(v), s(0.006f), fillPaint)
+        }
+    }
+
+    private fun drawEmbers(canvas: Canvas) {
+        fillPaint.color = 0x99FF7A2C.toInt()
+        for (i in 0 until 8) {
+            val u = 0.08f + (i % 4) * 0.28f
+            val v = 0.42f + (i / 4) * 0.30f
+            canvas.drawCircle(x(u), y(v), s(0.004f + (i % 3) * 0.002f), fillPaint)
+        }
     }
 
     private fun drawPentagram(canvas: Canvas) {
@@ -471,9 +579,9 @@ class GameView(context: Context) : View(context), NetSession.Listener {
     private fun drawMenu(canvas: Canvas) {
         drawDemon(canvas, x(0.5f), y(0.23f), s(0.125f), angry = false)
         dimPaint.textSize = s(0.032f) * textScale
-        canvas.drawText("轻量级", x(0.5f), y(0.385f), dimPaint)
+        canvas.drawText("恶 魔 轻 量", x(0.5f), y(0.385f), dimPaint)
         textPaint.textSize = s(0.055f) * textScale
-        canvas.drawText("恶 魔 轮 盘", x(0.5f), y(0.44f), textPaint)
+        canvas.drawText("转 盘", x(0.5f), y(0.44f), textPaint)
         dimPaint.textSize = s(0.026f) * textScale
         canvas.drawText(APP_VERSION, x(0.5f), y(0.485f), dimPaint)
 
@@ -491,8 +599,13 @@ class GameView(context: Context) : View(context), NetSession.Listener {
         arrayOf("让对手先倒下，", "别让自己先没血。"),
         arrayOf("选打自己或打对手。", "空弹安全，", "空弹打自己可继续。"),
         arrayOf("啤酒拆弹，香烟回血，", "手锯双倍，逆转变弹，", "放大镜看下一发。"),
-        arrayOf("弹仓打空会重新装弹", "并逐局加难。", "谁先掉光 4 格血谁输。")
+        arrayOf("弹仓打空会重新装弹", "并逐局加难。", "难度 6 档，最高档只有 2 命。")
     )
+    private val difficultyNames = arrayOf(
+        "难度 1 · 新手", "难度 2 · 轻松", "难度 3 · 标准",
+        "难度 4 · 困难", "难度 5 · 噩梦", "难度 6 · 地狱(2命)"
+    )
+    private val backgroundNames = arrayOf("背景 · 红绒赌桌", "背景 · 血月地狱", "背景 · 黄金赌场")
 
     private fun drawTutorial(canvas: Canvas) {
         textPaint.textSize = s(0.048f) * textScale
@@ -571,7 +684,7 @@ class GameView(context: Context) : View(context), NetSession.Listener {
         dimPaint.color = TEXT_DIM
 
         drawDealerFigure(canvas, st)
-        drawHp(canvas, x(0.5f), y(0.28f), s(0.011f), st.dealerHp, GameEngine.MAX_HP)
+        drawHp(canvas, x(0.5f), y(0.28f), s(0.011f), st.dealerHp, st.dealerMaxHp)
 
         drawShellRow(canvas, st.history, 0.38f, true, false)
         drawShellRow(canvas, st.chamber, 0.45f, false, st.revealed)
@@ -580,7 +693,7 @@ class GameView(context: Context) : View(context), NetSession.Listener {
         canvas.drawText(st.message, x(0.5f), y(0.54f), textPaint)
 
         drawPlayerFigure(canvas, st)
-        drawHp(canvas, x(0.5f), y(0.69f), s(0.011f), st.playerHp, GameEngine.MAX_HP)
+        drawHp(canvas, x(0.5f), y(0.69f), s(0.011f), st.playerHp, st.playerMaxHp)
 
         drawItemTray(canvas, st)
 
@@ -1046,8 +1159,10 @@ class GameView(context: Context) : View(context), NetSession.Listener {
 
         button(canvas, Action.SET_SOUND, "音效：${if (settings.soundOn) "开" else "关"}", BTN_ALT, 0.034f)
         button(canvas, Action.SET_VIBRATE, "震动：${if (settings.vibrateOn) "开" else "关"}", BTN_ALT, 0.034f)
-        button(canvas, Action.SET_NICK, "昵称：${settings.nickname}", BTN_ALT, 0.034f)
-        button(canvas, Action.SET_ABOUT, "关于 / 版本信息", BTN_OFF, 0.030f)
+        button(canvas, Action.SET_NICK, "昵称：${settings.nickname}", BTN_ALT, 0.032f)
+        button(canvas, Action.SET_DIFFICULTY, difficultyNames[settings.difficulty - 1], BTN_ALT, 0.030f)
+        button(canvas, Action.SET_BG, backgroundNames[settings.background], BTN_ALT, 0.030f)
+        button(canvas, Action.SET_ABOUT, "关于 / 版本信息", BTN_OFF, 0.028f)
         button(canvas, Action.SET_BACK, "返回", BTN_MAIN, 0.036f)
     }
 
@@ -1188,7 +1303,8 @@ class GameView(context: Context) : View(context), NetSession.Listener {
         Screen.TUTORIAL -> action == Action.TUT_PREV || action == Action.TUT_NEXT || action == Action.TUT_BACK
         Screen.ABOUT -> action == Action.ABOUT_BACK
         Screen.SETTINGS -> when (action) {
-            Action.SET_SOUND, Action.SET_VIBRATE, Action.SET_NICK, Action.SET_ABOUT, Action.SET_BACK -> true
+            Action.SET_SOUND, Action.SET_VIBRATE, Action.SET_NICK,
+            Action.SET_DIFFICULTY, Action.SET_BG, Action.SET_ABOUT, Action.SET_BACK -> true
             else -> false
         }
         Screen.NETWORK -> {
@@ -1211,6 +1327,7 @@ class GameView(context: Context) : View(context), NetSession.Listener {
             Action.MENU_START -> {
                 leaveNet()
                 engine.dealerIsRemote = false
+                engine.setDifficulty(settings.difficulty)
                 resetBattle()
                 switchScreen(Screen.GAME)
             }
@@ -1226,6 +1343,14 @@ class GameView(context: Context) : View(context), NetSession.Listener {
             }
             Action.MENU_SETTINGS -> switchScreen(Screen.SETTINGS)
             Action.MENU_ABOUT -> switchScreen(Screen.ABOUT)
+            Action.TUT_PREV -> {
+                // 第一页的「上一页」实际就是返回菜单
+                if (tutorialPage > 0) tutorialPage -= 1 else switchScreen(Screen.MENU)
+            }
+            Action.TUT_NEXT -> {
+                if (tutorialPage < TUTORIAL_PAGES - 1) tutorialPage += 1 else switchScreen(Screen.MENU)
+            }
+            Action.TUT_BACK -> switchScreen(Screen.MENU)
             Action.ABOUT_BACK -> switchScreen(Screen.MENU)
             Action.SET_ABOUT -> switchScreen(Screen.ABOUT)
             Action.SET_SOUND -> {
@@ -1233,10 +1358,16 @@ class GameView(context: Context) : View(context), NetSession.Listener {
                 sound.enabled = settings.soundOn
             }
             Action.SET_VIBRATE -> settings.vibrateOn = !settings.vibrateOn
-            Action.SET_NICK -> settings.nickIndex = settings.nickIndex + 1
+            Action.SET_NICK -> settings.randomizeNickname()
+            Action.SET_DIFFICULTY -> settings.difficulty = settings.difficulty % GameEngine.MAX_DIFFICULTY + 1
+            Action.SET_BG -> {
+                settings.background = (settings.background + 1) % 3
+                applyTheme()
+            }
             Action.SET_BACK -> switchScreen(Screen.MENU)
             Action.NET_HOST -> {
                 netStatus = "创建房间中…"
+                engine.setDifficulty(3) // 联机双方统一标准血量，难度分级只用于单人
                 net.startHost(settings.nickname)
             }
             Action.NET_JOIN -> net.startDiscover(settings.nickname)

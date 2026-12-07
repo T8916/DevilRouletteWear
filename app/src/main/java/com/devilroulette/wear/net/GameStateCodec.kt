@@ -13,6 +13,8 @@ data class GameSnapshot(
     val turn: Int,
     val playerHp: Int,
     val dealerHp: Int,
+    val playerMaxHp: Int,
+    val dealerMaxHp: Int,
     val message: String,
     val chamber: IntArray,
     val history: IntArray,
@@ -61,6 +63,8 @@ object GameStateCodec {
         obj.put("turn", engine.turn)
         obj.put("playerHp", engine.player.hp)
         obj.put("dealerHp", engine.dealer.hp)
+        obj.put("playerMaxHp", engine.playerMaxHp)
+        obj.put("dealerMaxHp", engine.dealerMaxHp)
         obj.put("message", engine.message)
         obj.put("chamber", shellArray(engine.chamber))
         obj.put("history", shellArray(engine.history))
@@ -79,6 +83,8 @@ object GameStateCodec {
         turn = obj.optInt("turn", 0),
         playerHp = obj.optInt("playerHp", 4),
         dealerHp = obj.optInt("dealerHp", 4),
+        playerMaxHp = obj.optInt("playerMaxHp", 4),
+        dealerMaxHp = obj.optInt("dealerMaxHp", 4),
         message = obj.optString("message", ""),
         chamber = readShells(obj.optJSONArray("chamber") ?: JSONArray()),
         history = readShells(obj.optJSONArray("history") ?: JSONArray()),
