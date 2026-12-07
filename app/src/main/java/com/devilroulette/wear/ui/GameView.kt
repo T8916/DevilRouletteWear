@@ -443,6 +443,7 @@ class GameView(context: Context) : View(context) {
 
         if (angry) {
             linePaint.color = LIVE
+            linePaint.strokeWidth = max(1f, r * 0.09f)
             canvas.drawLine(cx - r * 0.60f, cy - r * 0.48f, cx - r * 0.14f, cy - r * 0.28f, linePaint)
             canvas.drawLine(cx + r * 0.60f, cy - r * 0.48f, cx + r * 0.14f, cy - r * 0.28f, linePaint)
         }
@@ -692,9 +693,5 @@ class GameView(context: Context) : View(context) {
         return false
     }
 
-    override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
-        sound.release()
-    }
     // endregion
 }
