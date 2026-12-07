@@ -357,6 +357,7 @@ class GameView(context: Context) : View(context) {
         }, 850L)
     }
 
+    @Suppress("DEPRECATION")
     private fun buzz(ms: Long) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val manager = context.getSystemService(VibratorManager::class.java)

@@ -32,10 +32,8 @@ class MainActivity : Activity() {
         setContentView(gameView)
     }
 
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (!gameView.onBack()) {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
-        }
+        if (!gameView.onBack()) super.onBackPressed()
     }
 }
