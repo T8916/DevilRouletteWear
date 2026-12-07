@@ -152,7 +152,7 @@ class GameView(context: Context) : View(context), NetSession.Listener {
     // endregion
 
     companion object {
-        const val APP_VERSION = "v0.1.3c"
+        const val APP_VERSION = "v0.1.3d"
         const val APP_NAME = "轻量级恶魔轮盘"
         const val DEVELOPER = "巴西烤龟 & WorkBuddy"
         private const val TUTORIAL_PAGES = 4

@@ -11,8 +11,8 @@ android {
         applicationId = "com.devilroulette.wear"
         minSdk = 23
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.1.3c"
+        versionCode = 6
+        versionName = "0.1.3d"
     }
 
     signingConfigs {

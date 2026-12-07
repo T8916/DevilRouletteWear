@@ -1,4 +1,4 @@
-# 设计说明（v0.1.3c）
+# 设计说明（v0.1.3d）
 
 ## 1. 联机方案选型（为什么不用 Nearby / 蓝牙）
 
@@ -19,7 +19,9 @@
   - 访客 → 房主：`HELLO|昵称`、`ACT|SELF|`、`ACT|DEALER|`、`ACT|ITEM|类型名`、`ACT|CONFIRM|`
   - 房主 → 访客：`WELCOME|OK|GUEST`、`STATE|{JSON}`
   - 双向：`PING` / `PONG`（2s 间隔，7s 无应答判断线）
-- 所有网络操作在 daemon 线程，写操作走单独队列；回调通过主线程 Handler 送回 UI，GameView 不涉及线程切换。
+- **v0.1.3d 线程模型**：所有阻塞网络操作都在 daemon 工作线程，包括 `DatagramSocket` / `ServerSocket` / `Socket` 的创建与绑定、`connect()`、`accept()`、`readLine()`、`println()`、`NetworkInterface` 枚举。对外 `startDiscover()` / `startHost()` / `join()` 只在主线程做轻量状态切换，随后 `spawn` 工作线程完成初始化；回调通过主线程 Handler 送回 UI，GameView 不涉及线程切换。此前 `join()` 的 `Socket.connect()` 和 `startHost()` 的 `ServerSocket.bind()` 在 UI 线程执行，会抛 `NetworkOnMainThreadException`（且该异常 message 为空，显示为「无详细信息」）。
+- 引入 `generation` 递增序号：每次 `stop()` 递增，工作线程与延迟回调用 `current(gen)` / `active(gen)` 校验，丢弃停止或重开后到达的旧结果，避免旧连接把新会话状态覆盖。
+- 写操作走单独队列；`disconnecting` 原子标志防止读线程与心跳线程重复触发断线回调。
 - **v0.1.3c 发现字段修正**：广播 `DRW|ADV|房间码|IP|端口|昵称` 的索引此前错位（把房间码当 IP、把 IP 当端口解析），导致访客连到一个不存在的地址，异常 `message` 为空时显示「连接失败：null」。现在按正确索引解析，并且优先采用 UDP 数据包的**源地址**作为房间 IP（房主自报 IP 可能是 VPN/热点虚拟网卡地址），自报 IP 仅在源地址不可用时兜底；IP 需通过回环/链路本地/非法地址校验。
 - **v0.1.3c 错误提示**：所有网络异常的 `message` 都可能为 null，统一经 `describe()` 转成中文可读原因（超时 5s、连接被拒绝/网络不可达、地址无效、端口占用、权限拒绝、其他附异常类名）。连接失败后自动恢复搜索，房主创建房间时若 43721 被占用会回退到系统空闲端口并把真实端口写进广播；房主页显示本机 IP 便于排查。
 - 状态快照 JSON 字段：phase / round / turn / 双方血量 / message / 弹仓 / 历史 / revealed / sawArmed / 双方道具 / event / seq。`seq` 单调递增，访客丢弃乱序或重复包。
@@ -34,13 +36,13 @@
 
 ## 4. 设置页
 
-`SettingsStore` 用系统 `SharedPreferences` 保存音效开关、震动开关、昵称索引。昵称是预设列表循环选择（烤龟 / 恶魔 / 玩家 / 工作 buddy / 表盘客），刻意不用软键盘——手表上输入 IP 或文字体验极差。设置页同时提供关于入口；关于页保留版本号 v0.1.3c、开发者「巴西烤龟 & WorkBuddy」、包名说明。
+`SettingsStore` 用系统 `SharedPreferences` 保存音效开关、震动开关、昵称索引。昵称是预设列表循环选择（烤龟 / 恶魔 / 玩家 / 工作 buddy / 表盘客），刻意不用软键盘——手表上输入 IP 或文字体验极差。设置页同时提供关于入口；关于页保留版本号 v0.1.3d、开发者「巴西烤龟 & WorkBuddy」、包名说明。
 
 ## 5. 内存预算
 
-| 项目 | v0.1.2 | v0.1.3c |
+| 项目 | v0.1.2 | v0.1.3d |
 | --- | --- | --- |
-| APK 体积 | 233 KB | 257 KB |
+| APK 体积 | 233 KB | 259 KB |
 | 第三方依赖 | 0 | 0（只用 java.net + org.json + Android framework） |
 | 内置位图内存 | 0 | 0 |
 | Java 堆 | < 25 MB | < 25 MB（网络队列与快照为常数级小对象） |

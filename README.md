@@ -1,8 +1,8 @@
 # 轻量级恶魔轮盘（DevilRouletteWear）
 
-面向 **内存 < 500 MB 设备** 与 WearOS 的极简版《恶魔轮盘》。单一 APK 覆盖手机与手表，Canvas 矢量绘制，零第三方依赖。v0.1.3b 新增**局域网双人联机**，v0.1.3c 修复联机发现解析错位导致的「连接失败：null」。
+面向 **内存 < 500 MB 设备** 与 WearOS 的极简版《恶魔轮盘》。单一 APK 覆盖手机与手表，Canvas 矢量绘制，零第三方依赖。v0.1.3b 新增**局域网双人联机**，v0.1.3c 修复「连接失败：null」，v0.1.3d 修复「NetworkOnMainThreadException 无详细信息」。
 
-当前版本：**v0.1.3c**（versionCode 5）
+当前版本：**v0.1.3d**（versionCode 6）
 
 ## 联机怎么用（重要）
 
@@ -18,11 +18,13 @@
 
 v0.1.3c 起，房主页会显示**本机 IP**；房间列表显示的是房主房间码、昵称和**可达 IP**。若连接失败，提示会写明超时/拒绝/地址无效等具体原因，不再出现「null」。房主 TCP 端口被占用时会自动换空闲端口。
 
+v0.1.3d 起，socket 创建、端口绑定、TCP 连接、数据流读写全部在后台线程执行，UI 线程只做轻量状态切换；不会再因在主线程调用网络 API 抛 `NetworkOnMainThreadException`。
+
 ## 约束达成方式
 
 | 要求 | 实现 |
 | --- | --- |
-| 内存 < 500 MB | 零第三方库、零 Compose、零内置位图；Paint / Path / RectF 预分配；单 Activity + 单 View；R8 + 资源压缩，APK 257 KB |
+| 内存 < 500 MB | 零第三方库、零 Compose、零内置位图；Paint / Path / RectF 预分配；单 Activity + 单 View；R8 + 资源压缩，APK 259 KB |
 | WearOS | 同 APK；手表硬件声明为非必需；短边刘海绘制；震动 + 音效 |
 | 手表小屏 | 圆表安全边距 8dp，内容边长系数 1.414，文字 112%，触控热区按格宽自适应扩展 |
 | 联机 | 原生 `java.net`：UDP 定向广播发现 + TCP 行分隔协议 + JSON 状态 + 2s 心跳；主机权威，访客只发动作 |
@@ -33,7 +35,7 @@ v0.1.3c 起，房主页会显示**本机 IP**；房间列表显示的是房主�
 
 ```
 DevilRouletteWear/
-├── app-release-v0.1.3c-signed.apk      # 当前已签名安装包
+├── app-release-v0.1.3d-signed.apk      # 当前已签名安装包
 ├── app/src/main/java/com/devilroulette/wear/
 │   ├── MainActivity.kt
 │   ├── game/GameEngine.kt              # 规则引擎（含双人道具池、远程荷官位）
@@ -51,10 +53,10 @@ DevilRouletteWear/
 
 ## 直接安装
 
-工程根目录 `app-release-v0.1.3c-signed.apk`（257 KB，versionCode 5，签名已校验）：
+工程根目录 `app-release-v0.1.3d-signed.apk`（259 KB，versionCode 6，签名已校验）：
 
 ```bash
-adb install -r app-release-v0.1.3c-signed.apk
+adb install -r app-release-v0.1.3d-signed.apk
 ```
 
 WearOS 手表可用配套应用的侧载功能，或在手表开启开发者选项后 adb 直连安装。
@@ -71,4 +73,4 @@ WearOS 手表可用配套应用的侧载功能，或在手表开启开发者选�
 
 ## 版本历史
 
-`D:/work/versions/` 保存各版本源码快照与 APK，当前 v0.1.3c；变更见 `CHANGELOG.md`。开发者：**巴西烤龟 & WorkBuddy**。
+`D:/work/versions/` 保存各版本源码快照与 APK，当前 v0.1.3d；变更见 `CHANGELOG.md`。开发者：**巴西烤龟 & WorkBuddy**。

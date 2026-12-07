@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
+import android.os.NetworkOnMainThreadException
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -19,9 +20,11 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /** 联机角色：无 / 房主（权威）/ 访客。 */
@@ -48,7 +51,10 @@ object NetConfig {
  * 发现：UDP 定向广播（子网广播 + 255.255.255.255 + 192.168.43.255），
  *       规避部分安卓热点不支持受限广播的问题。
  * 通信：TCP 行分隔文本协议，状态由房主单向广播；心跳检测断线。
- * 所有回调都切回主线程，界面无需处理线程切换。
+ *
+ * 重要：所有阻塞网络操作（socket 创建/绑定/连接/读写）都在 daemon 工作线程执行。
+ * 对外 API 只在主线程做轻量状态切换，回调统一切回主线程。
+ * generation 序号用于丢弃「停止/重开」后仍可能到达的旧线程回调。
  */
 class NetSession(private val context: Context, private val listener: Listener) {
 
@@ -63,234 +69,300 @@ class NetSession(private val context: Context, private val listener: Listener) {
 
     private val main = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
+    private val disconnecting = AtomicBoolean(false)
+    private val generation = AtomicInteger(0)
     private val writeQueue = LinkedBlockingQueue<String>()
     private val hosts = LinkedHashMap<String, HostInfo>()
-    private val threads = ArrayList<Thread>()
+    private val threads = CopyOnWriteArrayList<Thread>()
 
-    private var role = NetRole.NONE
-    private var serverSocket: ServerSocket? = null
-    private var clientSocket: Socket? = null
-    private var udpSocket: DatagramSocket? = null
-    private var peerNick = "对手"
-    private var lastPong = System.currentTimeMillis()
-    private var myNick = "玩家"
-    private var roomCode = ""
-    private var hostTcpPort = NetConfig.TCP_PORT
+    @Volatile private var role = NetRole.NONE
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var clientSocket: Socket? = null
+    @Volatile private var udpSocket: DatagramSocket? = null
+    @Volatile private var peerNick = "对手"
+    @Volatile private var lastPong = System.currentTimeMillis()
+    @Volatile private var myNick = "玩家"
+    @Volatile private var roomCode = ""
+    @Volatile private var hostTcpPort = NetConfig.TCP_PORT
 
     val currentRole: NetRole get() = role
     val currentRoomCode: String get() = roomCode
     val connected: Boolean get() = role != NetRole.NONE && clientSocket?.isConnected == true && clientSocket?.isClosed == false
 
-    // region 对外 API
+    /** 同一代会话才允许继续干活 / 回调。 */
+    private fun current(gen: Int) = generation.get() == gen
+    private fun active(gen: Int) = running.get() && current(gen)
+
+    // region 对外 API（主线程可安全调用，不执行阻塞网络操作）
     fun startDiscover(nick: String) {
         stop()
+        disconnecting.set(false)
+        val gen = generation.get()
         running.set(true)
         myNick = nick
         role = NetRole.NONE
-        val socket = try {
-            DatagramSocket(NetConfig.UDP_PORT).apply {
-                reuseAddress = true
-                broadcast = true
+        main.post { if (current(gen)) listener.onStatus("正在搜索同一 Wi-Fi / 热点内的房间…") }
+        spawn("drw-init-discover", gen) {
+            val socket = try {
+                DatagramSocket(NetConfig.UDP_PORT).apply {
+                    reuseAddress = true
+                    broadcast = true
+                }
+            } catch (e: Exception) {
+                if (current(gen)) {
+                    val text = "发现服务启动失败：${describe(e)}"
+                    main.post { if (current(gen)) listener.onStatus(text) }
+                }
+                return@spawn
             }
-        } catch (e: Exception) {
-            listener.onStatus("发现服务启动失败：${describe(e)}")
-            return
-        }
-        udpSocket = socket
-        spawn("drw-udp") {
-            val buf = ByteArray(256)
-            while (running.get() && !socket.isClosed) {
-                try {
-                    val packet = DatagramPacket(buf, buf.size)
-                    socket.receive(packet)
-                    val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
-                    if (msg.startsWith("${NetConfig.MAGIC}|ADV|")) {
-                        // 广播格式：DRW|ADV|房间码|IP|端口|昵称
-                        val parts = msg.split("|")
-                        if (parts.size >= 6) {
-                            val code = parts[2]
-                            val advertisedIp = parts[3]
-                            val port = parts[4].toIntOrNull()?.takeIf { it in 1..65535 } ?: NetConfig.TCP_PORT
-                            // 广播包源地址一定可达；房主自报 IP 可能是 VPN/热点虚拟网卡，优先用源地址
-                            val sourceIp = packet.address?.hostAddress
-                            val ip = if (isUsableIp(sourceIp)) sourceIp!! else advertisedIp
-                            if (isUsableIp(ip)) {
-                                hosts[ip] = HostInfo(code, ip, port, parts[5], System.currentTimeMillis())
-                                publishHosts()
+            if (!active(gen)) {
+                closeQuietly(socket)
+                return@spawn
+            }
+            udpSocket = socket
+
+            spawn("drw-udp", gen) {
+                val buf = ByteArray(256)
+                while (active(gen) && !socket.isClosed) {
+                    try {
+                        val packet = DatagramPacket(buf, buf.size)
+                        socket.receive(packet)
+                        val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
+                        if (msg.startsWith("${NetConfig.MAGIC}|ADV|")) {
+                            // 广播格式：DRW|ADV|房间码|IP|端口|昵称
+                            val parts = msg.split("|")
+                            if (parts.size >= 6) {
+                                val code = parts[2]
+                                val advertisedIp = parts[3]
+                                val port = parts[4].toIntOrNull()?.takeIf { it in 1..65535 } ?: NetConfig.TCP_PORT
+                                // 广播包源地址一定可达；房主自报 IP 可能是 VPN/热点虚拟网卡，优先用源地址
+                                val sourceIp = packet.address?.hostAddress
+                                val ip = if (isUsableIp(sourceIp)) sourceIp!! else advertisedIp
+                                if (isUsableIp(ip)) {
+                                    synchronized(hosts) {
+                                        hosts[ip] = HostInfo(code, ip, port, parts[5], System.currentTimeMillis())
+                                    }
+                                    publishHosts(gen)
+                                }
                             }
+                        } else if (msg == "${NetConfig.MAGIC}|QUERY" && role == NetRole.HOST) {
+                            advertiseOnce(gen)
                         }
-                    } else if (msg == "${NetConfig.MAGIC}|QUERY" && role == NetRole.HOST) {
-                        advertiseOnce()
+                    } catch (e: Exception) {
+                        if (!active(gen)) break
+                        sleepQuietly(80L)
                     }
-                } catch (e: Exception) {
-                    if (!running.get()) break
+                }
+            }
+
+            spawn("drw-scan", gen) {
+                while (active(gen) && !socket.isClosed) {
+                    publishHosts(gen)
+                    sendUdp("${NetConfig.MAGIC}|QUERY", gen)
+                    sleepQuietly(1200L)
                 }
             }
         }
-        spawn("drw-scan") {
-            while (running.get() && !socket.isClosed) {
-                val now = System.currentTimeMillis()
-                val it = hosts.values.iterator()
-                while (it.hasNext()) {
-                    if (now - it.next().seenMs > 2600L) it.remove()
-                }
-                publishHosts()
-                sendUdp("${NetConfig.MAGIC}|QUERY")
-                Thread.sleep(1200L)
-            }
-        }
-        listener.onStatus("正在搜索同一 Wi-Fi / 热点内的房间…")
     }
 
     fun startHost(nick: String) {
         stop()
+        disconnecting.set(false)
+        val gen = generation.get()
         running.set(true)
         myNick = nick
         role = NetRole.HOST
         roomCode = (1000 + Random.nextInt(9000)).toString()
-        // 固定端口被占用时回退到系统分配的空闲端口，并在广播里告知真实端口
-        val server = try {
-            ServerSocket().apply {
-                reuseAddress = true
-                bind(InetSocketAddress(NetConfig.TCP_PORT))
-            }
-        } catch (e: Exception) {
-            try {
-                ServerSocket(0).apply { reuseAddress = true }
-            } catch (e2: Exception) {
-                listener.onStatus("创建房间失败：${describe(e2)}")
-                role = NetRole.NONE
-                running.set(false)
-                return
-            }
-        }
-        hostTcpPort = server.localPort
-        serverSocket = server
-        setupUdpForHost()
-        spawn("drw-accept") {
-            while (running.get() && !server.isClosed) {
+        spawn("drw-init-host", gen) {
+            // 固定端口被占用时回退到系统分配的空闲端口，并在广播里告知真实端口
+            var server: ServerSocket? = try {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(NetConfig.TCP_PORT))
+                }
+            } catch (e: Exception) {
                 try {
-                    val socket = server.accept()
-                    if (clientSocket != null && connected) {
-                        socket.close()
-                        continue
+                    ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(0))
                     }
-                    clientSocket = socket
-                    lastPong = System.currentTimeMillis()
-                    startIo(socket)
-                    enqueue("WELCOME|OK|GUEST")
-                    main.post { listener.onConnected(NetRole.HOST) }
-                } catch (e: Exception) {
-                    if (!running.get()) break
+                } catch (e2: Exception) {
+                    if (current(gen)) {
+                        val text = "创建房间失败：${describe(e2)}"
+                        main.post { if (current(gen)) listener.onStatus(text) }
+                    }
+                    return@spawn
+                }
+            }
+            if (!active(gen)) {
+                closeQuietly(server)
+                return@spawn
+            }
+            hostTcpPort = server!!.localPort
+            serverSocket = server
+
+            val ip = localIp()
+            if (current(gen)) {
+                val text = "房间已创建（IP $ip），等待对手加入…"
+                main.post { if (current(gen)) listener.onStatus(text) }
+            }
+            setupUdpForHost(gen)
+
+            spawn("drw-accept", gen) {
+                while (active(gen) && !server.isClosed) {
+                    try {
+                        val socket = server.accept()
+                        if (!active(gen)) {
+                            closeQuietly(socket)
+                            break
+                        }
+                        if (clientSocket != null && connected) {
+                            closeQuietly(socket)
+                            continue
+                        }
+                        clientSocket = socket
+                        lastPong = System.currentTimeMillis()
+                        startIo(socket, gen)
+                        enqueue("WELCOME|OK|GUEST", gen)
+                        main.post { if (current(gen)) listener.onConnected(NetRole.HOST) }
+                    } catch (e: Exception) {
+                        if (!active(gen)) break
+                        sleepQuietly(80L)
+                    }
                 }
             }
         }
-        listener.onStatus("房间已创建（IP ${localIp()}），等待对手加入…")
     }
 
     fun join(host: HostInfo, nick: String) {
         stop()
+        disconnecting.set(false)
+        val gen = generation.get()
         if (!isUsableIp(host.ip)) {
-            listener.onStatus("房间地址无效（${host.ip}），请重新搜索；若仍失败，让房主改用热点")
+            val text = "房间地址无效（${host.ip}），请重新搜索；若仍失败，让房主改用热点"
+            main.post { if (current(gen)) listener.onStatus(text) }
             return
         }
         if (host.port !in 1..65535) {
-            listener.onStatus("房间端口无效（${host.port}），请重新搜索")
+            val text = "房间端口无效（${host.port}），请重新搜索"
+            main.post { if (current(gen)) listener.onStatus(text) }
             return
         }
         running.set(true)
         myNick = nick
         role = NetRole.GUEST
-        val socket = try {
-            Socket().apply {
-                connect(InetSocketAddress(host.ip, host.port), 5000)
-                tcpNoDelay = true
+        main.post { if (current(gen)) listener.onStatus("正在连接…") }
+
+        // 关键：connect 是阻塞网络调用，必须放在工作线程，否则主线程会抛 NetworkOnMainThreadException
+        spawn("drw-connect", gen) {
+            val socket = try {
+                Socket().apply {
+                    connect(InetSocketAddress(host.ip, host.port), 5000)
+                    tcpNoDelay = true
+                }
+            } catch (e: Exception) {
+                if (current(gen)) {
+                    main.post {
+                        if (current(gen)) {
+                            listener.onStatus("连接失败：${describe(e)}")
+                            // 失败后自动恢复搜索，方便直接重试
+                            main.postDelayed({
+                                if (current(gen) && !running.get()) startDiscover(myNick)
+                            }, 900L)
+                        }
+                    }
+                }
+                return@spawn
             }
-        } catch (e: Exception) {
-            role = NetRole.NONE
-            running.set(false)
-            clientSocket = null
-            listener.onStatus("连接失败：${describe(e)}")
-            // 失败后自动恢复搜索，方便直接重试，不用手动点「重新搜索」
-            main.postDelayed({
-                if (!running.get() && currentRole == NetRole.NONE) startDiscover(myNick)
-            }, 800L)
-            return
+            if (!active(gen)) {
+                closeQuietly(socket)
+                return@spawn
+            }
+            clientSocket = socket
+            lastPong = System.currentTimeMillis()
+            startIo(socket, gen)
+            enqueue("HELLO|$nick", gen)
+            main.post { if (current(gen)) listener.onConnected(NetRole.GUEST) }
         }
-        clientSocket = socket
-        lastPong = System.currentTimeMillis()
-        startIo(socket)
-        enqueue("HELLO|$nick")
-        main.post { listener.onConnected(NetRole.GUEST) }
     }
 
     fun sendState(json: JSONObject) {
-        enqueue("STATE|${json.toString()}")
+        enqueue("STATE|${json.toString()}", generation.get())
     }
 
     fun sendAction(action: String, value: String = "") {
-        enqueue("ACT|$action|$value")
+        enqueue("ACT|$action|$value", generation.get())
     }
 
     fun stop() {
+        generation.incrementAndGet()
         running.set(false)
-        try { serverSocket?.close() } catch (_: Exception) {}
-        try { udpSocket?.close() } catch (_: Exception) {}
-        try { clientSocket?.close() } catch (_: Exception) {}
+        closeQuietly(serverSocket)
+        closeQuietly(udpSocket)
+        closeQuietly(clientSocket)
         serverSocket = null
         udpSocket = null
         clientSocket = null
         writeQueue.clear()
-        hosts.clear()
+        synchronized(hosts) { hosts.clear() }
         role = NetRole.NONE
         roomCode = ""
         hostTcpPort = NetConfig.TCP_PORT
     }
     // endregion
 
-    // region UDP 发现
-    private fun setupUdpForHost() {
+    // region UDP 发现（全部在工作线程）
+    private fun setupUdpForHost(gen: Int) {
         val socket = try {
             DatagramSocket(NetConfig.UDP_PORT).apply {
                 reuseAddress = true
                 broadcast = true
             }
         } catch (e: Exception) {
-            listener.onStatus("广播不可用（${describe(e)}），房间仍可创建；对手若搜不到请换热点")
+            if (current(gen)) {
+                val text = "广播不可用（${describe(e)}），房间仍可创建；对手若搜不到请换热点"
+                main.post { if (current(gen)) listener.onStatus(text) }
+            }
+            return
+        }
+        if (!active(gen)) {
+            closeQuietly(socket)
             return
         }
         udpSocket = socket
-        spawn("drw-adv") {
-            while (running.get() && !socket.isClosed) {
-                advertiseOnce()
-                Thread.sleep(900L)
+        spawn("drw-adv", gen) {
+            while (active(gen) && !socket.isClosed) {
+                advertiseOnce(gen)
+                sleepQuietly(900L)
             }
         }
-        spawn("drw-query") {
+        spawn("drw-query", gen) {
             val buf = ByteArray(128)
-            while (running.get() && !socket.isClosed) {
+            while (active(gen) && !socket.isClosed) {
                 try {
                     val packet = DatagramPacket(buf, buf.size)
                     socket.receive(packet)
                     val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
-                    if (msg == "${NetConfig.MAGIC}|QUERY") advertiseOnce()
+                    if (msg == "${NetConfig.MAGIC}|QUERY") advertiseOnce(gen)
                 } catch (e: Exception) {
-                    if (!running.get()) break
+                    if (!active(gen)) break
+                    sleepQuietly(80L)
                 }
             }
         }
     }
 
-    private fun advertiseOnce() {
-        if (role != NetRole.HOST) return
+    private fun advertiseOnce(gen: Int) {
+        if (!active(gen) || role != NetRole.HOST) return
         val msg = "${NetConfig.MAGIC}|ADV|$roomCode|${localIp()}|$hostTcpPort|$myNick"
-        sendUdp(msg)
+        sendUdp(msg, gen)
     }
 
-    private fun sendUdp(msg: String) {
+    private fun sendUdp(msg: String, gen: Int) {
         val socket = udpSocket ?: return
         val data = msg.toByteArray(Charsets.UTF_8)
         for (address in broadcastAddresses()) {
+            if (!active(gen)) break
             try {
                 socket.send(DatagramPacket(data, data.size, InetAddress.getByName(address), NetConfig.UDP_PORT))
             } catch (_: Exception) {
@@ -299,9 +371,16 @@ class NetSession(private val context: Context, private val listener: Listener) {
         }
     }
 
-    private fun publishHosts() {
-        val snapshot = hosts.values.sortedBy { it.ip }.take(4)
-        main.post { listener.onHosts(snapshot) }
+    private fun publishHosts(gen: Int) {
+        val snapshot = synchronized(hosts) {
+            val now = System.currentTimeMillis()
+            val it = hosts.values.iterator()
+            while (it.hasNext()) {
+                if (now - it.next().seenMs > 2600L) it.remove()
+            }
+            hosts.values.sortedBy { it.ip }.take(4)
+        }
+        main.post { if (current(gen)) listener.onHosts(snapshot) }
     }
 
     @Suppress("DEPRECATION")
@@ -348,10 +427,11 @@ class NetSession(private val context: Context, private val listener: Listener) {
         return ipToInt(ip) != 0
     }
 
-    /** 异常信息可能为空（例如某些 SocketException），统一转成可操作的中文提示。 */
+    /** 异常信息可能为空（例如 NetworkOnMainThreadException），统一转成可操作的中文提示。 */
     private fun describe(e: Exception): String {
         val raw = e.message?.takeIf { it.isNotBlank() }
         return when (e) {
+            is NetworkOnMainThreadException -> "网络操作被系统拦截（主线程）。请升级到 v0.1.3d，本版本已把连接移到后台线程"
             is SocketTimeoutException -> "连接超时 5 秒。确认两台设备在同一 Wi-Fi / 热点，且房主房间还在"
             is ConnectException -> "连接被拒绝或网络不可达。确认房主已创建房间；可重试或改用热点"
             is UnknownHostException -> "房间 IP 无效（${raw ?: "未知地址"}），请重新搜索"
@@ -371,40 +451,53 @@ class NetSession(private val context: Context, private val listener: Listener) {
 
     private fun ipToString(ip: Int): String =
         "${(ip shr 24) and 0xFF}.${(ip shr 16) and 0xFF}.${(ip shr 8) and 0xFF}.${ip and 0xFF}"
+
+    private fun closeQuietly(socket: java.io.Closeable?) {
+        try { socket?.close() } catch (_: Exception) {}
+    }
+
+    private fun sleepQuietly(ms: Long) {
+        try { Thread.sleep(ms) } catch (_: InterruptedException) {}
+    }
     // endregion
 
-    // region TCP I/O
-    private fun startIo(socket: Socket) {
+    // region TCP I/O（全部在工作线程）
+    private fun startIo(socket: Socket, gen: Int) {
         val reader = try {
             BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
         } catch (e: Exception) {
-            main.post { listener.onStatus("读取通道失败：${describe(e)}") }
+            if (current(gen)) {
+                val text = "读取通道失败：${describe(e)}"
+                main.post { if (current(gen)) listener.onStatus(text) }
+            }
             return
         }
-        spawn("drw-read") {
+        spawn("drw-read", gen) {
             try {
-                while (running.get() && !socket.isClosed) {
+                while (active(gen) && !socket.isClosed) {
                     val line = reader.readLine() ?: break
-                    handleLine(line)
+                    handleLine(line, gen)
                 }
             } catch (e: Exception) {
-                if (running.get()) {
+                if (active(gen)) {
                     val text = "连接异常：${describe(e)}"
-                    main.post { listener.onStatus(text) }
+                    main.post { if (current(gen)) listener.onStatus(text) }
                 }
             } finally {
-                if (running.get()) main.post { notifyDisconnected("对手已断开") }
+                if (current(gen)) main.post { notifyDisconnected("对手已断开", gen) }
             }
         }
-        spawn("drw-write") {
+        spawn("drw-write", gen) {
             val writer = try {
                 java.io.PrintWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true)
             } catch (e: Exception) {
-                val text = "写入通道失败：${describe(e)}"
-                main.post { listener.onStatus(text) }
+                if (current(gen)) {
+                    val text = "写入通道失败：${describe(e)}"
+                    main.post { if (current(gen)) listener.onStatus(text) }
+                }
                 return@spawn
             }
-            while (running.get() && !socket.isClosed) {
+            while (active(gen) && !socket.isClosed) {
                 val line = writeQueue.poll(200L, TimeUnit.MILLISECONDS) ?: continue
                 try {
                     writer.println(line)
@@ -412,63 +505,71 @@ class NetSession(private val context: Context, private val listener: Listener) {
                 } catch (_: Exception) { break }
             }
         }
-        spawn("drw-ping") {
-            while (running.get() && !socket.isClosed) {
-                try { Thread.sleep(2000L) } catch (_: InterruptedException) { break }
-                if (!running.get()) break
-                enqueue("PING")
+        spawn("drw-ping", gen) {
+            while (active(gen) && !socket.isClosed) {
+                sleepQuietly(2000L)
+                if (!active(gen)) break
+                enqueue("PING", gen)
                 if (System.currentTimeMillis() - lastPong > 7000L) {
-                    notifyDisconnected("连接超时")
+                    notifyDisconnected("连接超时", gen)
                     break
                 }
             }
         }
     }
 
-    private fun handleLine(line: String) {
+    private fun handleLine(line: String, gen: Int) {
         when {
             line.startsWith("HELLO|") -> {
                 peerNick = line.removePrefix("HELLO|")
-                main.post { listener.onStatus("对手 $peerNick 已加入") }
+                val nick = peerNick
+                main.post { if (current(gen)) listener.onStatus("对手 $nick 已加入") }
             }
             line.startsWith("WELCOME|") -> {
-                main.post { listener.onStatus("已连接到房主") }
+                main.post { if (current(gen)) listener.onStatus("已连接到房主") }
             }
             line.startsWith("ACT|") -> {
                 if (role == NetRole.HOST) {
                     val parts = line.split("|", limit = 3)
                     val action = parts.getOrNull(1) ?: return
                     val value = parts.getOrNull(2) ?: ""
-                    main.post { listener.onRemoteAction(action, value) }
+                    main.post { if (current(gen)) listener.onRemoteAction(action, value) }
                 }
             }
             line.startsWith("STATE|") -> {
                 if (role == NetRole.GUEST) {
                     try {
                         val json = JSONObject(line.substring(6))
-                        main.post { listener.onState(json) }
+                        main.post { if (current(gen)) listener.onState(json) }
                     } catch (_: Exception) {}
                 }
             }
-            line == "PING" -> enqueue("PONG")
+            line == "PING" -> enqueue("PONG", gen)
             line == "PONG" -> lastPong = System.currentTimeMillis()
-            line == "BYE" -> notifyDisconnected("对手退出房间")
+            line == "BYE" -> notifyDisconnected("对手退出房间", gen)
         }
     }
 
-    private fun notifyDisconnected(reason: String) {
-        if (!running.getAndSet(false)) return
+    private fun notifyDisconnected(reason: String, gen: Int) {
+        if (!current(gen) || !disconnecting.compareAndSet(false, true)) return
         val wasConnected = role != NetRole.NONE
         stop()
         if (wasConnected) main.post { listener.onDisconnected(reason) }
     }
 
-    private fun enqueue(line: String) {
-        if (running.get()) writeQueue.offer(line)
+    private fun enqueue(line: String, gen: Int) {
+        if (active(gen)) writeQueue.offer(line)
     }
 
-    private fun spawn(name: String, block: () -> Unit) {
-        val t = Thread(block, name)
+    private fun spawn(name: String, gen: Int, block: () -> Unit) {
+        val t = Thread({
+            try { block() } catch (e: Exception) {
+                if (current(gen)) {
+                    val text = "网络线程异常：${describe(e)}"
+                    main.post { if (current(gen)) listener.onStatus(text) }
+                }
+            }
+        }, name)
         t.isDaemon = true
         threads.add(t)
         t.start()
