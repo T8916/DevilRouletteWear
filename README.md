@@ -1,5 +1,7 @@
 # 恶魔轻量转盘（DevilRouletteWear）
 
+**简体中文** | [English](README_EN.md)
+
 面向 **内存 < 500 MB 设备** 与 WearOS 的极简版《恶魔轮盘》。单一 APK 覆盖手机与手表，Canvas 矢量绘制，零第三方依赖。支持局域网双人联机、六档单人难度与三套主题背景。
 
 当前版本：**v1.0.0**（versionCode 7）
@@ -89,7 +91,7 @@ DevilRouletteWear/
 │       └── SettingsStore.kt            # SharedPreferences：音效/震动/昵称/难度/背景
 ├── app/src/main/res/raw/               # 12 个短 WAV（约 181 KB）
 ├── app/src/main/res/values*/           # 默认 / round / notround / sw240dp 组合限定
-└── ../versions/                        # 历史版本归档
+└── CHANGELOG.md                        # 版本变更记录
 ```
 
 ## 从源码构建
@@ -98,4 +100,4 @@ DevilRouletteWear/
 
 ## 版本历史
 
-`D:/work/versions/` 保存各版本源码快照与 APK，当前 v1.0.0；变更见 `CHANGELOG.md`。开发者：**巴西烤龟 & WorkBuddy**。
+当前 v1.0.0，各版本变更见 [CHANGELOG.md](CHANGELOG.md)。开发者：**巴西烤龟 & WorkBuddy**。
