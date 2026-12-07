@@ -119,7 +119,9 @@ class GameView(context: Context) : View(context) {
     private fun layoutControls() {
         setRect(Action.SELF, -48f, 150f, 94f, 44f)
         setRect(Action.DEALER, 48f, 150f, 94f, 44f)
-        setRect(Action.CONFIRM, 0f, 0f, 150f, 46f)
+        // 确认按钮放在顶部道具栏位置：非瞄准阶段道具栏隐藏，
+        // 这样结果页不会被按钮盖住弹仓，玩家能看清刚打出的弹种。
+        setRect(Action.CONFIRM, 0f, -156f, 150f, 44f)
 
         for (i in itemXs.indices) {
             val action = Action.ITEM0.ordinal + i
@@ -224,6 +226,7 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawItems(canvas: Canvas) {
+        if (engine.phase != Phase.AIM) return
         for (i in itemXs.indices) {
             val r = rects[Action.ITEM0.ordinal + i]
             val count = engine.items[itemTypes[i]] ?: 0
@@ -274,6 +277,8 @@ class GameView(context: Context) : View(context) {
         val tx = event.x
         val ty = event.y
         for (i in actions.indices) {
+            // 瞄准时道具栏占据顶部区域，确认按钮不参与命中，避免抢走道具点击。
+            if (i == Action.CONFIRM.ordinal && engine.phase == Phase.AIM) continue
             if (rects[i].contains(tx, ty)) {
                 handle(actions[i])
                 invalidate()
