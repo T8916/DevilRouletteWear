@@ -62,9 +62,10 @@ class GameEngine(seed: Int? = null) {
     var revealed: Boolean = false
         private set
 
-    /** 手锯效果：仅对玩家下一次实弹生效，发射后清空。 */
+    /** 手锯效果：对下一次实弹生效，发射后清空。 */
     var sawArmed: Boolean = false
         private set
+    private var sawOwner: Int = TURN_PLAYER
 
     /** 最近一发的伤害与受害者，供界面触发红屏/倒地动画；0 表示空弹。 */
     var lastDamage: Int = 0
@@ -72,7 +73,12 @@ class GameEngine(seed: Int? = null) {
     var lastVictim: Int = -1
         private set
 
+    /** 玩家道具（单机与联机通用），dealerItems 仅在联机时由远程玩家使用。 */
     val items: MutableMap<ItemType, Int> = HashMap()
+    val dealerItems: MutableMap<ItemType, Int> = HashMap()
+
+    /** 联机模式：荷官位由远程玩家控制，跳过本地 AI。 */
+    var dealerIsRemote: Boolean = false
 
     companion object {
         const val MAX_HP = 4
@@ -97,15 +103,24 @@ class GameEngine(seed: Int? = null) {
 
         revealed = false
         sawArmed = false
+        sawOwner = TURN_PLAYER
         phase = Phase.ROUND_INTRO
         message = "第 $round 局 · ${liveCount} 实 / ${blankCount} 空"
 
         items.clear()
+        dealerItems.clear()
         val itemCount = minOf(1 + round, MAX_CHAMBER - 3)
         repeat(itemCount) {
             val types = ItemType.values()
             val type = types[rng.nextInt(types.size)]
             items[type] = (items[type] ?: 0) + 1
+        }
+        if (dealerIsRemote) {
+            repeat(itemCount) {
+                val types = ItemType.values()
+                val type = types[rng.nextInt(types.size)]
+                dealerItems[type] = (dealerItems[type] ?: 0) + 1
+            }
         }
 
         turn = if (round == 1) {
@@ -126,12 +141,17 @@ class GameEngine(seed: Int? = null) {
         if (turn == TURN_PLAYER) "你" else "荷官"
 
     /**
-     * 使用道具。只有玩家回合、瞄准阶段才允许使用。
+     * 使用道具。只能在自己的瞄准阶段使用；联机时荷官位由远程玩家控制。
+     * @param role TURN_PLAYER 或 TURN_DEALER
      * @return 是否成功消耗了一次道具。
      */
-    fun useItem(type: ItemType): Boolean {
-        if (phase != Phase.AIM || turn != TURN_PLAYER) return false
-        val owned = items[type] ?: 0
+    fun useItem(type: ItemType, role: Int = TURN_PLAYER): Boolean {
+        if (phase != Phase.AIM) return false
+        if (role == TURN_PLAYER && turn != TURN_PLAYER) return false
+        if (role == TURN_DEALER && (!dealerIsRemote || turn != TURN_DEALER)) return false
+
+        val bag = if (role == TURN_PLAYER) items else dealerItems
+        val owned = bag[type] ?: 0
         if (owned <= 0) return false
 
         when (type) {
@@ -141,12 +161,14 @@ class GameEngine(seed: Int? = null) {
                 message = "啤酒：随机弹出一发"
             }
             ItemType.CIGARETTE -> {
-                if (player.hp >= MAX_HP) return false
-                player.hp += 1
+                val target = if (role == TURN_PLAYER) player else dealer
+                if (target.hp >= MAX_HP) return false
+                target.hp += 1
                 message = "香烟：恢复 1 点体力"
             }
             ItemType.SAW -> {
                 sawArmed = true
+                sawOwner = role
                 message = "手锯：下一发实弹造成 2 点伤害"
             }
             ItemType.INVERTER -> {
@@ -160,7 +182,7 @@ class GameEngine(seed: Int? = null) {
                 message = "放大镜：下一发是${chamber[0].label}"
             }
         }
-        items[type] = owned - 1
+        bag[type] = owned - 1
         return true
     }
 
@@ -188,8 +210,9 @@ class GameEngine(seed: Int? = null) {
             if (shooterIsPlayer) dealer else player
         }
 
+        val shooterRole = if (shooterIsPlayer) TURN_PLAYER else TURN_DEALER
         val damage = if (shell == Shell.LIVE) {
-            if (sawArmed && shooterIsPlayer) 2 else 1
+            if (sawArmed && sawOwner == shooterRole) 2 else 1
         } else {
             0
         }
@@ -245,11 +268,18 @@ class GameEngine(seed: Int? = null) {
      * 实弹打玩家，空弹打自己以保留回合；留 15% 概率失误，避免玩家完全被动。
      */
     fun dealerAct() {
-        if (phase != Phase.AIM || turn != TURN_DEALER) return
+        if (dealerIsRemote || phase != Phase.AIM || turn != TURN_DEALER) return
         val current = chamber.firstOrNull() ?: return
         val optimalSelfShot = current == Shell.BLANK
         val targetSelf = if (rng.nextDouble() < 0.15) !optimalSelfShot else optimalSelfShot
         fire(targetSelf)
+    }
+
+    /** 联机模式：房主收到远程玩家的动作后代替荷官位开枪。 */
+    fun fireAsDealer(targetSelf: Boolean): Boolean {
+        if (!dealerIsRemote || phase != Phase.AIM || turn != TURN_DEALER) return false
+        fire(targetSelf)
+        return true
     }
 
     /** 终局点击后重开整场对局。 */

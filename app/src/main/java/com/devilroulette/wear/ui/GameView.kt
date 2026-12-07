@@ -20,6 +20,11 @@ import com.devilroulette.wear.game.GameEngine
 import com.devilroulette.wear.game.ItemType
 import com.devilroulette.wear.game.Phase
 import com.devilroulette.wear.game.Shell
+import com.devilroulette.wear.net.GameSnapshot
+import com.devilroulette.wear.net.GameStateCodec
+import com.devilroulette.wear.net.HostInfo
+import com.devilroulette.wear.net.NetRole
+import com.devilroulette.wear.net.NetSession
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -28,30 +33,55 @@ import kotlin.math.sin
 import kotlin.math.PI
 
 /**
- * 游戏主视图：主菜单 / 新手教程 / 对局 / 关于 四个界面共用一套自适应布局。
+ * 游戏主视图：菜单 / 教程 / 对局 / 关于 / 联机 / 设置 六个页面。
  *
- * v0.1.2 起：
- * - 圆表安全边距大幅收缩，内容区接近内切正方形，解决手表上“太小”的问题；
- * - 所有控件使用归一化坐标，近方形屏与长方形屏共用一套绘制代码；
- * - 赌场桌面背景、倒地动画、实弹红屏、五种道具专属特效全部为矢量绘制，无位图。
+ * v0.1.3b 起支持局域网双人联机：
+ * - 房主运行权威规则引擎，通过 TCP 广播状态快照；访客只发送动作并渲染快照。
+ * - 访客扮演荷官位，双方各有独立道具池。
+ * - 发现走 UDP 定向广播，同一 Wi-Fi 或一方热点即可，无第三方依赖。
  */
-class GameView(context: Context) : View(context) {
+class GameView(context: Context) : View(context), NetSession.Listener {
 
-    private enum class Screen { MENU, TUTORIAL, GAME, ABOUT }
+    private enum class Screen { MENU, TUTORIAL, GAME, ABOUT, NETWORK, SETTINGS }
     private enum class Action {
-        MENU_START, MENU_TUTORIAL, MENU_ABOUT,
+        MENU_START, MENU_NETWORK, MENU_TUTORIAL, MENU_SETTINGS, MENU_ABOUT,
         TUT_PREV, TUT_NEXT, TUT_BACK,
-        ABOUT_WALLPAPER, ABOUT_BACK,
+        ABOUT_BACK,
+        SET_SOUND, SET_VIBRATE, SET_NICK, SET_ABOUT, SET_BACK,
+        NET_HOST, NET_JOIN, NET_BACK, NET_HOST0, NET_HOST1, NET_HOST2, NET_HOST3,
         GAME_BACK, SELF, DEALER, CONFIRM,
         ITEM0, ITEM1, ITEM2, ITEM3, ITEM4
     }
 
+    private data class VS(
+        val phase: Phase,
+        val round: Int,
+        val turn: Int,
+        val playerHp: Int,
+        val dealerHp: Int,
+        val message: String,
+        val chamber: List<Shell>,
+        val history: List<Shell>,
+        val revealed: Boolean,
+        val sawArmed: Boolean,
+        val myItems: IntArray,
+        val opponentItems: IntArray
+    )
+
     private val engine = GameEngine()
     private val sound = SoundManager(context)
+    private val settings = SettingsStore(context)
+    private val net = NetSession(context, this)
     private val handler = Handler(Looper.getMainLooper())
 
     private var screen = Screen.MENU
     private var tutorialPage = 0
+
+    private var netRole = NetRole.NONE
+    private var snapshot: GameSnapshot? = null
+    private var netStatus = "未连接"
+    private var discovered: List<HostInfo> = emptyList()
+    private var seq = 0
 
     private var contentLeft = 0f
     private var contentTop = 0f
@@ -122,7 +152,7 @@ class GameView(context: Context) : View(context) {
     // endregion
 
     companion object {
-        const val APP_VERSION = "v0.1.2"
+        const val APP_VERSION = "v0.1.3b"
         const val APP_NAME = "轻量级恶魔轮盘"
         const val DEVELOPER = "巴西烤龟 & WorkBuddy"
         private const val TUTORIAL_PAGES = 4
@@ -147,6 +177,10 @@ class GameView(context: Context) : View(context) {
         private val BTN_OFF = 0xFF1C1C25.toInt()
     }
 
+    init {
+        sound.enabled = settings.soundOn
+    }
+
     // region 生命周期与自适应布局
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -158,7 +192,6 @@ class GameView(context: Context) : View(context) {
         val usableH = max(1f, h - 2f * margin)
 
         if (abs(w - h) < h * 0.12f) {
-            // 近方形（含圆表）：使用接近内切正方形的区域，比 v0.1.1 放大约 50%
             val r = min(w, h) / 2f - margin
             val side = min(usableW, min(usableH, r * 1.414f))
             contentW = side
@@ -185,18 +218,31 @@ class GameView(context: Context) : View(context) {
     private fun relayout() {
         when (screen) {
             Screen.MENU -> {
-                setNorm(Action.MENU_START, 0.5f, 0.70f, 0.66f, 0.095f)
-                setNorm(Action.MENU_TUTORIAL, 0.5f, 0.81f, 0.60f, 0.080f)
-                setNorm(Action.MENU_ABOUT, 0.5f, 0.91f, 0.36f, 0.070f)
+                setNorm(Action.MENU_START, 0.5f, 0.59f, 0.64f, 0.068f)
+                setNorm(Action.MENU_NETWORK, 0.5f, 0.68f, 0.64f, 0.068f)
+                setNorm(Action.MENU_TUTORIAL, 0.5f, 0.77f, 0.64f, 0.068f)
+                setNorm(Action.MENU_SETTINGS, 0.5f, 0.86f, 0.64f, 0.068f)
+                setNorm(Action.MENU_ABOUT, 0.5f, 0.95f, 0.34f, 0.060f)
             }
             Screen.TUTORIAL -> {
                 setNorm(Action.TUT_PREV, 0.22f, 0.91f, 0.28f, 0.075f)
                 setNorm(Action.TUT_NEXT, 0.56f, 0.91f, 0.28f, 0.075f)
                 setNorm(Action.TUT_BACK, 0.86f, 0.91f, 0.20f, 0.075f)
             }
-            Screen.ABOUT -> {
-                setNorm(Action.ABOUT_WALLPAPER, 0.5f, 0.78f, 0.62f, 0.080f)
-                setNorm(Action.ABOUT_BACK, 0.5f, 0.91f, 0.42f, 0.075f)
+            Screen.ABOUT -> setNorm(Action.ABOUT_BACK, 0.5f, 0.91f, 0.42f, 0.075f)
+            Screen.SETTINGS -> {
+                setNorm(Action.SET_SOUND, 0.5f, 0.28f, 0.62f, 0.075f)
+                setNorm(Action.SET_VIBRATE, 0.5f, 0.42f, 0.62f, 0.075f)
+                setNorm(Action.SET_NICK, 0.5f, 0.56f, 0.62f, 0.075f)
+                setNorm(Action.SET_ABOUT, 0.5f, 0.70f, 0.50f, 0.070f)
+                setNorm(Action.SET_BACK, 0.5f, 0.86f, 0.42f, 0.075f)
+            }
+            Screen.NETWORK -> {
+                setNorm(Action.NET_HOST, 0.5f, 0.70f, 0.62f, 0.075f)
+                setNorm(Action.NET_JOIN, 0.5f, 0.80f, 0.62f, 0.070f)
+                setNorm(Action.NET_BACK, 0.5f, 0.91f, 0.42f, 0.070f)
+                val rows = arrayOf(Action.NET_HOST0, Action.NET_HOST1, Action.NET_HOST2, Action.NET_HOST3)
+                for (i in rows.indices) setNorm(rows[i], 0.5f, 0.38f + i * 0.075f, 0.88f, 0.060f)
             }
             Screen.GAME -> {
                 setNorm(Action.GAME_BACK, 0.08f, 0.05f, 0.16f, 0.060f)
@@ -228,6 +274,53 @@ class GameView(context: Context) : View(context) {
     }
     // endregion
 
+    // region 当前视图数据：主机读引擎，访客读快照
+    private fun itemCounts(map: Map<ItemType, Int>): IntArray {
+        val arr = IntArray(itemTypes.size)
+        for ((t, count) in map) arr[t.ordinal] = count
+        return arr
+    }
+
+    private fun vs(): VS {
+        val snap = snapshot
+        if (netRole == NetRole.GUEST && snap != null) {
+            return VS(
+                phase = Phase.values()[snap.phase.coerceIn(0, Phase.values().size - 1)],
+                round = snap.round,
+                turn = snap.turn,
+                playerHp = snap.playerHp,
+                dealerHp = snap.dealerHp,
+                message = snap.message,
+                chamber = GameStateCodec.shells(snap, 0),
+                history = GameStateCodec.shells(snap, 1),
+                revealed = snap.revealed,
+                sawArmed = snap.sawArmed,
+                myItems = snap.itemsDealer,
+                opponentItems = snap.itemsPlayer
+            )
+        }
+        return VS(
+            phase = engine.phase,
+            round = engine.round,
+            turn = engine.turn,
+            playerHp = engine.player.hp,
+            dealerHp = engine.dealer.hp,
+            message = engine.message,
+            chamber = engine.chamber,
+            history = engine.history,
+            revealed = engine.revealed,
+            sawArmed = engine.sawArmed,
+            myItems = itemCounts(engine.items),
+            opponentItems = itemCounts(engine.dealerItems)
+        )
+    }
+
+    private fun myTurn(st: VS): Boolean {
+        val myRole = if (netRole == NetRole.GUEST) GameEngine.TURN_DEALER else GameEngine.TURN_PLAYER
+        return st.phase == Phase.AIM && st.turn == myRole
+    }
+    // endregion
+
     override fun onDraw(canvas: Canvas) {
         drawTable(canvas)
         canvas.save()
@@ -246,10 +339,11 @@ class GameView(context: Context) : View(context) {
                 drawFx(canvas)
             }
             Screen.ABOUT -> drawAbout(canvas)
+            Screen.NETWORK -> drawNetwork(canvas)
+            Screen.SETTINGS -> drawSettings(canvas)
         }
         canvas.restore()
 
-        // 实弹命中后的红屏，覆盖在最上层
         val fp = flashProgress()
         if (fp > 0f) {
             val alpha = (flashMaxAlpha * fp).toInt() shl 24
@@ -262,7 +356,7 @@ class GameView(context: Context) : View(context) {
         buttonPaint.color = color
         canvas.drawRoundRect(r, s(0.025f), s(0.025f), buttonPaint)
         buttonTextPaint.textSize = s(size) * textScale
-        canvas.drawText(text, r.centerX(), r.centerY() + s(0.016f), buttonTextPaint)
+        canvas.drawText(text, r.centerX(), r.centerY() + s(0.014f), buttonTextPaint)
     }
 
     // region 赌场桌面主题背景
@@ -296,7 +390,6 @@ class GameView(context: Context) : View(context) {
         val cx = x(0.5f)
         val cy = y(0.48f)
         val r = s(0.29f)
-        fxPaint.color = 0x2AFFFFFF.toInt()
         linePaint.color = 0x2AFFFFFF.toInt()
         path.reset()
         for (i in 0..5) {
@@ -376,26 +469,27 @@ class GameView(context: Context) : View(context) {
 
     // region 主菜单
     private fun drawMenu(canvas: Canvas) {
-        drawDemon(canvas, x(0.5f), y(0.26f), s(0.15f), angry = false)
+        drawDemon(canvas, x(0.5f), y(0.23f), s(0.125f), angry = false)
+        dimPaint.textSize = s(0.032f) * textScale
+        canvas.drawText("轻量级", x(0.5f), y(0.385f), dimPaint)
+        textPaint.textSize = s(0.055f) * textScale
+        canvas.drawText("恶 魔 轮 盘", x(0.5f), y(0.44f), textPaint)
+        dimPaint.textSize = s(0.026f) * textScale
+        canvas.drawText(APP_VERSION, x(0.5f), y(0.485f), dimPaint)
 
-        dimPaint.textSize = s(0.036f) * textScale
-        canvas.drawText("轻量级", x(0.5f), y(0.44f), dimPaint)
-        textPaint.textSize = s(0.062f) * textScale
-        canvas.drawText("恶 魔 轮 盘", x(0.5f), y(0.50f), textPaint)
-        dimPaint.textSize = s(0.030f) * textScale
-        canvas.drawText(APP_VERSION, x(0.5f), y(0.555f), dimPaint)
-
-        button(canvas, Action.MENU_START, "开始游戏", BTN_MAIN, 0.046f)
-        button(canvas, Action.MENU_TUTORIAL, "新手教程", BTN_ALT, 0.040f)
-        button(canvas, Action.MENU_ABOUT, "关于", BTN_ALT, 0.034f)
+        button(canvas, Action.MENU_START, "开始游戏", BTN_MAIN, 0.040f)
+        button(canvas, Action.MENU_NETWORK, "联机对战", 0xFF2F5E7A.toInt(), 0.040f)
+        button(canvas, Action.MENU_TUTORIAL, "新手教程", BTN_ALT, 0.038f)
+        button(canvas, Action.MENU_SETTINGS, "设置", BTN_ALT, 0.036f)
+        button(canvas, Action.MENU_ABOUT, "关于", BTN_OFF, 0.028f)
     }
     // endregion
 
     // region 新手教程
     private val tutorialTitles = arrayOf("目标", "开枪", "道具", "胜负")
     private val tutorialLines = arrayOf(
-        arrayOf("让荷官先倒下，", "别让自己先没血。"),
-        arrayOf("选打自己或打荷官。", "空弹安全，", "空弹打自己可继续。"),
+        arrayOf("让对手先倒下，", "别让自己先没血。"),
+        arrayOf("选打自己或打对手。", "空弹安全，", "空弹打自己可继续。"),
         arrayOf("啤酒拆弹，香烟回血，", "手锯双倍，逆转变弹，", "放大镜看下一发。"),
         arrayOf("弹仓打空会重新装弹", "并逐局加难。", "谁先掉光 4 格血谁输。")
     )
@@ -432,7 +526,7 @@ class GameView(context: Context) : View(context) {
                 drawShell(canvas, x(0.35f), y(0.32f), s(0.030f), Shell.LIVE, true)
                 drawShell(canvas, x(0.65f), y(0.32f), s(0.030f), Shell.BLANK, true)
                 drawDemoButton(canvas, 0.30f, 0.44f, 0.34f, "打自己")
-                drawDemoButton(canvas, 0.70f, 0.44f, 0.34f, "打荷官")
+                drawDemoButton(canvas, 0.70f, 0.44f, 0.34f, "打对手")
             }
             2 -> {
                 for (i in itemXs.indices) {
@@ -463,45 +557,56 @@ class GameView(context: Context) : View(context) {
 
     // region 对局界面
     private fun drawGame(canvas: Canvas) {
+        val st = vs()
         button(canvas, Action.GAME_BACK, "菜单", BTN_ALT, 0.027f)
 
-        drawDealerFigure(canvas)
-        drawHp(canvas, x(0.5f), y(0.28f), s(0.011f), engine.dealer.hp, GameEngine.MAX_HP)
+        dimPaint.textSize = s(0.024f) * textScale
+        dimPaint.color = DEMON_EYE
+        val roleText = when (netRole) {
+            NetRole.HOST -> "房主 · 玩家位"
+            NetRole.GUEST -> "访客 · 荷官位"
+            else -> "单机"
+        }
+        canvas.drawText(roleText, x(0.5f), y(0.055f), dimPaint)
+        dimPaint.color = TEXT_DIM
 
-        drawShellRow(canvas, engine.history, 0.38f, true, false)
-        drawShellRow(canvas, engine.chamber, 0.45f, false, engine.revealed)
+        drawDealerFigure(canvas, st)
+        drawHp(canvas, x(0.5f), y(0.28f), s(0.011f), st.dealerHp, GameEngine.MAX_HP)
+
+        drawShellRow(canvas, st.history, 0.38f, true, false)
+        drawShellRow(canvas, st.chamber, 0.45f, false, st.revealed)
 
         textPaint.textSize = s(0.030f) * textScale
-        canvas.drawText(engine.message, x(0.5f), y(0.54f), textPaint)
+        canvas.drawText(st.message, x(0.5f), y(0.54f), textPaint)
 
-        drawPlayerFigure(canvas)
-        drawHp(canvas, x(0.5f), y(0.69f), s(0.011f), engine.player.hp, GameEngine.MAX_HP)
+        drawPlayerFigure(canvas, st)
+        drawHp(canvas, x(0.5f), y(0.69f), s(0.011f), st.playerHp, GameEngine.MAX_HP)
 
-        drawItemTray(canvas)
+        drawItemTray(canvas, st)
 
-        when (engine.phase) {
+        when (st.phase) {
             Phase.AIM -> {
-                if (engine.turn == GameEngine.TURN_DEALER) {
+                if (!myTurn(st)) {
                     textPaint.textSize = s(0.030f) * textScale
-                    canvas.drawText("荷官行动中…", x(0.5f), y(0.91f), textPaint)
+                    canvas.drawText(if (netRole == NetRole.GUEST) "房主行动中…" else "对手行动中…", x(0.5f), y(0.91f), textPaint)
                 } else {
                     button(canvas, Action.SELF, "打自己", BTN_SELF, 0.036f)
-                    button(canvas, Action.DEALER, "打荷官", BTN_DEALER, 0.036f)
+                    button(canvas, Action.DEALER, if (netRole == NetRole.GUEST) "打对手" else "打荷官", BTN_DEALER, 0.036f)
                 }
             }
-            Phase.ROUND_INTRO -> button(canvas, Action.CONFIRM, "开始第 ${engine.round} 局", BTN_MAIN, 0.034f)
+            Phase.ROUND_INTRO -> button(canvas, Action.CONFIRM, "开始第 ${st.round} 局", BTN_MAIN, 0.034f)
             Phase.RESULT -> button(canvas, Action.CONFIRM, "继续", BTN_MAIN, 0.034f)
             Phase.GAME_OVER -> button(canvas, Action.CONFIRM, "再来一局", BTN_MAIN, 0.034f)
         }
     }
 
-    private fun drawDealerFigure(canvas: Canvas) {
+    private fun drawDealerFigure(canvas: Canvas, st: VS) {
         val cx = x(0.5f)
         val cy = y(0.19f)
         val r = s(0.075f)
         val p = fallProgress(dealerFallStart)
         if (p <= 0f) {
-            drawDemon(canvas, cx, cy, r, angry = engine.phase == Phase.RESULT || engine.phase == Phase.GAME_OVER)
+            drawDemon(canvas, cx, cy, r, angry = st.phase == Phase.RESULT || st.phase == Phase.GAME_OVER)
             return
         }
         canvas.save()
@@ -513,13 +618,13 @@ class GameView(context: Context) : View(context) {
         drawDust(canvas, cx, y(0.27f), p)
     }
 
-    private fun drawPlayerFigure(canvas: Canvas) {
+    private fun drawPlayerFigure(canvas: Canvas, st: VS) {
         val cx = x(0.5f)
         val cy = y(0.62f)
         val r = s(0.055f)
         val p = fallProgress(playerFallStart)
         if (p <= 0f) {
-            drawPlayer(canvas, cx, cy, r, engine.player.hp)
+            drawPlayer(canvas, cx, cy, r, st.playerHp)
             return
         }
         canvas.save()
@@ -550,11 +655,11 @@ class GameView(context: Context) : View(context) {
         }
     }
 
-    private fun drawItemTray(canvas: Canvas) {
-        if (engine.phase != Phase.AIM) return
+    private fun drawItemTray(canvas: Canvas, st: VS) {
+        if (st.phase != Phase.AIM) return
         for (i in itemXs.indices) {
             val r = rects[Action.ITEM0.ordinal + i]
-            val count = engine.items[itemTypes[i]] ?: 0
+            val count = if (i < st.myItems.size) st.myItems[i] else 0
             buttonPaint.color = if (count > 0) BTN_ALT else BTN_OFF
             val radius = min(s(0.052f), contentW * 0.085f)
             canvas.drawCircle(r.centerX(), r.centerY(), radius, buttonPaint)
@@ -633,7 +738,6 @@ class GameView(context: Context) : View(context) {
         canvas.drawRect(tmpRect, fillPaint)
         canvas.restore()
 
-        // 被弹出的弹壳沿抛物线飞出
         val sx = x(0.5f) - s(0.32f) * p
         val sy = y(0.45f) - sin(PI * p).toFloat() * s(0.13f)
         drawShell(canvas, sx, sy, s(0.020f), Shell.BLANK, true)
@@ -743,8 +847,8 @@ class GameView(context: Context) : View(context) {
 
     private fun fxGlass(canvas: Canvas, p: Float) {
         val step = s(0.062f)
-        val firstX = x(0.5f) - (engine.chamber.size - 1) * step / 2f
-        val cx = firstX
+        val chamber = vs().chamber
+        val cx = x(0.5f) - (chamber.size - 1) * step / 2f
         val cy = y(0.45f)
         val lensR = s(0.075f)
 
@@ -753,7 +857,7 @@ class GameView(context: Context) : View(context) {
         linePaint.color = 0xFFFFFFFF.toInt()
         linePaint.strokeWidth = max(1f, s(0.008f))
         canvas.drawCircle(cx, cy, lensR, linePaint)
-        drawShell(canvas, cx, cy, s(0.038f), engine.chamber.firstOrNull() ?: Shell.LIVE, true)
+        drawShell(canvas, cx, cy, s(0.038f), chamber.firstOrNull() ?: Shell.LIVE, true)
 
         linePaint.color = 0x66FFFFFF.toInt()
         linePaint.strokeWidth = max(1f, s(0.005f))
@@ -902,7 +1006,51 @@ class GameView(context: Context) : View(context) {
     }
     // endregion
 
-    // region 关于
+    // region 联机页 / 设置页 / 关于
+    private fun drawNetwork(canvas: Canvas) {
+        textPaint.textSize = s(0.046f) * textScale
+        canvas.drawText("联机对战", x(0.5f), y(0.08f), textPaint)
+
+        dimPaint.textSize = s(0.024f) * textScale
+        dimPaint.color = DEMON_EYE
+        canvas.drawText(netStatus, x(0.5f), y(0.16f), dimPaint)
+        dimPaint.color = TEXT_DIM
+        canvas.drawText("同一 Wi-Fi / 一方开热点 · 自动发现", x(0.5f), y(0.23f), dimPaint)
+
+        val room = net.currentRoomCode
+        if (netRole == NetRole.HOST) {
+            textPaint.textSize = s(0.034f) * textScale
+            canvas.drawText("房间码 $room", x(0.5f), y(0.31f), textPaint)
+        }
+
+        val rows = arrayOf(Action.NET_HOST0, Action.NET_HOST1, Action.NET_HOST2, Action.NET_HOST3)
+        if (discovered.isEmpty()) {
+            dimPaint.textSize = s(0.028f) * textScale
+            canvas.drawText("未发现房间，点「重新搜索」", x(0.5f), y(0.44f), dimPaint)
+        } else {
+            for (i in rows.indices) {
+                if (i >= discovered.size) break
+                val h = discovered[i]
+                button(canvas, rows[i], "${h.nick} · ${h.code} · ${h.ip}", BTN_ALT, 0.024f)
+            }
+        }
+
+        button(canvas, Action.NET_HOST, "创建房间", BTN_MAIN, 0.038f)
+        button(canvas, Action.NET_JOIN, "重新搜索", 0xFF2F5E7A.toInt(), 0.034f)
+        button(canvas, Action.NET_BACK, "返回", BTN_ALT, 0.036f)
+    }
+
+    private fun drawSettings(canvas: Canvas) {
+        textPaint.textSize = s(0.046f) * textScale
+        canvas.drawText("设置", x(0.5f), y(0.10f), textPaint)
+
+        button(canvas, Action.SET_SOUND, "音效：${if (settings.soundOn) "开" else "关"}", BTN_ALT, 0.034f)
+        button(canvas, Action.SET_VIBRATE, "震动：${if (settings.vibrateOn) "开" else "关"}", BTN_ALT, 0.034f)
+        button(canvas, Action.SET_NICK, "昵称：${settings.nickname}", BTN_ALT, 0.034f)
+        button(canvas, Action.SET_ABOUT, "关于 / 版本信息", BTN_OFF, 0.030f)
+        button(canvas, Action.SET_BACK, "返回", BTN_MAIN, 0.036f)
+    }
+
     private fun drawAbout(canvas: Canvas) {
         drawDemon(canvas, x(0.5f), y(0.18f), s(0.10f), angry = false)
         textPaint.textSize = s(0.042f) * textScale
@@ -911,9 +1059,8 @@ class GameView(context: Context) : View(context) {
         canvas.drawText("版本 $APP_VERSION", x(0.5f), y(0.40f), dimPaint)
         canvas.drawText("开发者 $DEVELOPER", x(0.5f), y(0.47f), dimPaint)
         textPaint.textSize = s(0.026f) * textScale
-        canvas.drawText("低内存 · WearOS 自适应 · 矢量绘制", x(0.5f), y(0.56f), textPaint)
+        canvas.drawText("低内存 · 局域网联机 · 矢量绘制", x(0.5f), y(0.56f), textPaint)
         canvas.drawText("包名 com.devilroulette.wear", x(0.5f), y(0.62f), textPaint)
-        button(canvas, Action.ABOUT_WALLPAPER, "设为桌面背景", BTN_ALT, 0.032f)
         button(canvas, Action.ABOUT_BACK, "返回", BTN_MAIN, 0.036f)
     }
 
@@ -947,7 +1094,68 @@ class GameView(context: Context) : View(context) {
     }
     // endregion
 
-    // region 交互与动画调度
+    // region NetSession 回调（已切回主线程）
+    override fun onHosts(hosts: List<HostInfo>) {
+        discovered = hosts
+        if (screen == Screen.NETWORK) invalidate()
+    }
+
+    override fun onConnected(role: NetRole) {
+        netRole = role
+        snapshot = null
+        seq = 0
+        netStatus = if (role == NetRole.HOST) "房间已创建，等待对手…" else "已连接房主"
+        resetBattle()
+        switchScreen(Screen.GAME)
+    }
+
+    override fun onState(json: org.json.JSONObject) {
+        val state = GameStateCodec.decode(json)
+        if (state.seq <= (snapshot?.seq ?: -1)) return
+        snapshot = state
+        playRemoteEvent(state.event, state)
+        if (screen == Screen.GAME) invalidate()
+    }
+
+    override fun onRemoteAction(action: String, value: String) {
+        if (netRole != NetRole.HOST) return
+        when (action) {
+            "SELF", "DEALER" -> {
+                if (engine.phase == Phase.AIM && engine.turn == GameEngine.TURN_DEALER) {
+                    engine.fireAsDealer(action == "SELF")
+                    afterFire(fireEvent())
+                }
+            }
+            "ITEM" -> {
+                val type = itemTypes.firstOrNull { it.name == value }
+                if (type != null && engine.useItem(type, GameEngine.TURN_DEALER)) {
+                    showItemFx(type)
+                    publish("ITEM|${type.name}")
+                }
+            }
+            "CONFIRM" -> advance()
+        }
+        invalidate()
+    }
+
+    override fun onStatus(text: String) {
+        netStatus = text
+        if (screen == Screen.NETWORK || screen == Screen.GAME) invalidate()
+    }
+
+    override fun onDisconnected(reason: String) {
+        netRole = NetRole.NONE
+        snapshot = null
+        engine.dealerIsRemote = false
+        engine.reset()
+        netStatus = "已断开：$reason"
+        Toast.makeText(context, netStatus, Toast.LENGTH_SHORT).show()
+        switchScreen(Screen.NETWORK)
+        net.startDiscover(settings.nickname)
+    }
+    // endregion
+
+    // region 交互
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked != MotionEvent.ACTION_UP) return true
         val tx = event.x
@@ -956,7 +1164,8 @@ class GameView(context: Context) : View(context) {
             if (!actionVisible(actions[i])) continue
             val r = rects[i]
             val halfW = max(r.width() / 2f, min(minHit, contentW * 0.18f) / 2f)
-            val halfH = max(r.height() / 2f, min(minHit, contentH * 0.10f) / 2f)
+            val compact = screen == Screen.MENU || screen == Screen.SETTINGS || screen == Screen.NETWORK
+            val halfH = max(r.height() / 2f, min(minHit, contentH * if (compact) 0.075f else 0.10f) / 2f)
             hitRect.set(r.centerX() - halfW, r.centerY() - halfH, r.centerX() + halfW, r.centerY() + halfH)
             if (hitRect.contains(tx, ty)) {
                 handle(actions[i])
@@ -972,13 +1181,26 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun actionVisible(action: Action): Boolean = when (screen) {
-        Screen.MENU -> action == Action.MENU_START || action == Action.MENU_TUTORIAL || action == Action.MENU_ABOUT
+        Screen.MENU -> when (action) {
+            Action.MENU_START, Action.MENU_NETWORK, Action.MENU_TUTORIAL, Action.MENU_SETTINGS, Action.MENU_ABOUT -> true
+            else -> false
+        }
         Screen.TUTORIAL -> action == Action.TUT_PREV || action == Action.TUT_NEXT || action == Action.TUT_BACK
-        Screen.ABOUT -> action == Action.ABOUT_WALLPAPER || action == Action.ABOUT_BACK
+        Screen.ABOUT -> action == Action.ABOUT_BACK
+        Screen.SETTINGS -> when (action) {
+            Action.SET_SOUND, Action.SET_VIBRATE, Action.SET_NICK, Action.SET_ABOUT, Action.SET_BACK -> true
+            else -> false
+        }
+        Screen.NETWORK -> {
+            if (action == Action.NET_HOST || action == Action.NET_JOIN || action == Action.NET_BACK) true
+            else if (action.ordinal in Action.NET_HOST0.ordinal..Action.NET_HOST3.ordinal) {
+                action.ordinal - Action.NET_HOST0.ordinal < discovered.size
+            } else false
+        }
         Screen.GAME -> when (action) {
             Action.GAME_BACK, Action.ITEM0, Action.ITEM1, Action.ITEM2, Action.ITEM3, Action.ITEM4 -> true
-            Action.SELF, Action.DEALER -> engine.phase == Phase.AIM && engine.turn == GameEngine.TURN_PLAYER
-            Action.CONFIRM -> engine.phase != Phase.AIM
+            Action.SELF, Action.DEALER -> myTurn(vs())
+            Action.CONFIRM -> vs().phase != Phase.AIM
             else -> false
         }
     }
@@ -987,60 +1209,79 @@ class GameView(context: Context) : View(context) {
         sound.playClick()
         when (action) {
             Action.MENU_START -> {
+                leaveNet()
+                engine.dealerIsRemote = false
                 resetBattle()
                 switchScreen(Screen.GAME)
+            }
+            Action.MENU_NETWORK -> {
+                netStatus = "正在搜索同一 Wi-Fi / 热点内的房间…"
+                discovered = emptyList()
+                switchScreen(Screen.NETWORK)
+                net.startDiscover(settings.nickname)
             }
             Action.MENU_TUTORIAL -> {
                 tutorialPage = 0
                 switchScreen(Screen.TUTORIAL)
             }
+            Action.MENU_SETTINGS -> switchScreen(Screen.SETTINGS)
             Action.MENU_ABOUT -> switchScreen(Screen.ABOUT)
             Action.ABOUT_BACK -> switchScreen(Screen.MENU)
-            Action.ABOUT_WALLPAPER -> setWallpaper()
-            Action.TUT_PREV -> {
-                if (tutorialPage > 0) {
-                    tutorialPage--
-                    relayout()
-                } else {
-                    switchScreen(Screen.MENU)
+            Action.SET_ABOUT -> switchScreen(Screen.ABOUT)
+            Action.SET_SOUND -> {
+                settings.soundOn = !settings.soundOn
+                sound.enabled = settings.soundOn
+            }
+            Action.SET_VIBRATE -> settings.vibrateOn = !settings.vibrateOn
+            Action.SET_NICK -> settings.nickIndex = settings.nickIndex + 1
+            Action.SET_BACK -> switchScreen(Screen.MENU)
+            Action.NET_HOST -> {
+                netStatus = "创建房间中…"
+                net.startHost(settings.nickname)
+            }
+            Action.NET_JOIN -> net.startDiscover(settings.nickname)
+            Action.NET_BACK -> {
+                net.stop()
+                netRole = NetRole.NONE
+                engine.dealerIsRemote = false
+                engine.reset()
+                switchScreen(Screen.MENU)
+            }
+            Action.NET_HOST0, Action.NET_HOST1, Action.NET_HOST2, Action.NET_HOST3 -> {
+                val idx = action.ordinal - Action.NET_HOST0.ordinal
+                if (idx < discovered.size) {
+                    netStatus = "正在连接…"
+                    net.join(discovered[idx], settings.nickname)
                 }
             }
-            Action.TUT_NEXT -> {
-                if (tutorialPage < TUTORIAL_PAGES - 1) {
-                    tutorialPage++
-                    relayout()
-                } else {
-                    resetBattle()
-                    switchScreen(Screen.GAME)
-                }
+            Action.GAME_BACK -> {
+                leaveNet()
+                engine.dealerIsRemote = false
+                engine.reset()
+                switchScreen(Screen.MENU)
             }
-            Action.TUT_BACK -> switchScreen(Screen.MENU)
-            Action.GAME_BACK -> switchScreen(Screen.MENU)
-            Action.SELF -> {
-                if (engine.phase == Phase.AIM && engine.turn == GameEngine.TURN_PLAYER) {
-                    engine.fire(true)
-                    afterFire()
-                }
-            }
-            Action.DEALER -> {
-                if (engine.phase == Phase.AIM && engine.turn == GameEngine.TURN_PLAYER) {
-                    engine.fire(false)
-                    afterFire()
+            Action.SELF, Action.DEALER -> {
+                if (myTurn(vs())) {
+                    val targetSelf = action == Action.SELF
+                    if (netRole == NetRole.GUEST) {
+                        net.sendAction(if (targetSelf) "SELF" else "DEALER")
+                    } else {
+                        engine.fire(targetSelf)
+                        afterFire(fireEvent())
+                    }
                 }
             }
             Action.CONFIRM -> advance()
             else -> {
                 val index = action.ordinal - Action.ITEM0.ordinal
-                if (index in itemTypes.indices &&
-                    engine.phase == Phase.AIM &&
-                    engine.turn == GameEngine.TURN_PLAYER &&
-                    engine.useItem(itemTypes[index])
-                ) {
-                    fxType = itemTypes[index]
-                    fxStart = System.currentTimeMillis()
-                    startAnim(FX_DURATION + 60L)
-                    buzz(18L)
-                    sound.playItem(itemTypes[index])
+                if (index in itemTypes.indices && myTurn(vs())) {
+                    val type = itemTypes[index]
+                    if (netRole == NetRole.GUEST) {
+                        net.sendAction("ITEM", type.name)
+                    } else if (engine.useItem(type, GameEngine.TURN_PLAYER)) {
+                        showItemFx(type)
+                        publish("ITEM|${type.name}")
+                    }
                 } else if (screen == Screen.GAME) {
                     advance()
                 }
@@ -1048,7 +1289,72 @@ class GameView(context: Context) : View(context) {
         }
     }
 
+    private fun leaveNet() {
+        net.stop()
+        netRole = NetRole.NONE
+        snapshot = null
+        seq = 0
+    }
+
+    private fun fireEvent(): String {
+        var event = if (engine.history.lastOrNull() == Shell.LIVE && engine.lastDamage > 0) {
+            if (engine.lastVictim == GameEngine.TURN_PLAYER) "HIT_PLAYER" else "HIT_DEALER"
+        } else {
+            "BLANK"
+        }
+        if (engine.phase == Phase.GAME_OVER) {
+            event += "|" + (if (!engine.player.alive && !engine.dealer.alive) "DRAW"
+            else if (engine.player.alive) "WIN" else "LOSE")
+        }
+        return event
+    }
+
+    private fun publish(event: String) {
+        if (netRole == NetRole.HOST) {
+            seq += 1
+            net.sendState(GameStateCodec.encode(engine, event, seq))
+        }
+    }
+
+    private fun playRemoteEvent(event: String, state: GameSnapshot) {
+        if (event.isEmpty()) return
+        val parts = event.split("|")
+        when (parts[0]) {
+            "HIT_PLAYER", "HIT_DEALER" -> {
+                sound.playLiveShot()
+                sound.playHit()
+                triggerFlash(parts[0] == "HIT_PLAYER")
+                if (state.playerHp <= 0 && playerFallStart == 0L) playerFallStart = System.currentTimeMillis()
+                if (state.dealerHp <= 0 && dealerFallStart == 0L) dealerFallStart = System.currentTimeMillis()
+            }
+            "BLANK" -> sound.playBlankShot()
+            "ITEM" -> {
+                val type = itemTypes.firstOrNull { it.name == parts.getOrNull(1) }
+                if (type != null) showItemFx(type)
+            }
+        }
+        if (parts.size > 1) {
+            when (parts[1]) {
+                "WIN" -> sound.playWin()
+                "LOSE" -> sound.playLose()
+            }
+        }
+        val now = System.currentTimeMillis()
+        buzz(45L)
+        shakeUntil = now + 160L
+        startAnim(1000L)
+    }
+
+    private fun showItemFx(type: ItemType) {
+        fxType = type
+        fxStart = System.currentTimeMillis()
+        startAnim(FX_DURATION + 60L)
+        buzz(18L)
+        sound.playItem(type)
+    }
+
     private fun resetBattle() {
+        engine.dealerIsRemote = netRole == NetRole.HOST
         engine.reset()
         playerFallStart = 0L
         dealerFallStart = 0L
@@ -1057,21 +1363,38 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun advance() {
-        when (engine.phase) {
+        when (vs().phase) {
             Phase.ROUND_INTRO -> {
-                engine.beginRound()
-                scheduleDealer()
+                if (netRole == NetRole.GUEST) {
+                    net.sendAction("CONFIRM")
+                } else {
+                    engine.beginRound()
+                    scheduleDealer()
+                    publish("")
+                }
             }
             Phase.RESULT -> {
-                engine.acknowledgeResult()
-                scheduleDealer()
+                if (netRole == NetRole.GUEST) {
+                    net.sendAction("CONFIRM")
+                } else {
+                    engine.acknowledgeResult()
+                    scheduleDealer()
+                    publish("")
+                }
             }
-            Phase.GAME_OVER -> resetBattle()
+            Phase.GAME_OVER -> {
+                if (netRole == NetRole.GUEST) {
+                    net.sendAction("CONFIRM")
+                } else {
+                    resetBattle()
+                    publish("")
+                }
+            }
             else -> Unit
         }
     }
 
-    private fun afterFire() {
+    private fun afterFire(event: String) {
         val now = System.currentTimeMillis()
         if (engine.history.lastOrNull() == Shell.LIVE) {
             sound.playLiveShot()
@@ -1090,6 +1413,7 @@ class GameView(context: Context) : View(context) {
         buzz(45L)
         shakeUntil = now + 160L
         startAnim(1000L)
+        publish(event)
         handler.postDelayed({ invalidate() }, 80L)
         scheduleDealer()
     }
@@ -1124,13 +1448,16 @@ class GameView(context: Context) : View(context) {
 
     private fun scheduleDealer() {
         if (dealerScheduled) return
+        if (netRole != NetRole.NONE) return
         if (engine.phase != Phase.AIM || engine.turn != GameEngine.TURN_DEALER) return
         dealerScheduled = true
         handler.postDelayed({
             dealerScheduled = false
-            if (screen == Screen.GAME && engine.phase == Phase.AIM && engine.turn == GameEngine.TURN_DEALER) {
+            if (screen == Screen.GAME && netRole == NetRole.NONE &&
+                engine.phase == Phase.AIM && engine.turn == GameEngine.TURN_DEALER
+            ) {
                 engine.dealerAct()
-                afterFire()
+                afterFire(fireEvent())
                 invalidate()
             }
         }, 850L)
@@ -1138,6 +1465,7 @@ class GameView(context: Context) : View(context) {
 
     @Suppress("DEPRECATION")
     private fun buzz(ms: Long) {
+        if (!settings.vibrateOn) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val manager = context.getSystemService(android.os.VibratorManager::class.java)
             manager?.defaultVibrator?.vibrate(
@@ -1152,6 +1480,11 @@ class GameView(context: Context) : View(context) {
     fun onBack(): Boolean {
         if (screen != Screen.MENU) {
             sound.playClick()
+            if (screen == Screen.GAME) {
+                leaveNet()
+                engine.dealerIsRemote = false
+                engine.reset()
+            }
             switchScreen(Screen.MENU)
             return true
         }
@@ -1161,6 +1494,7 @@ class GameView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         handler.removeCallbacksAndMessages(null)
+        net.stop()
         ticking = false
         animEnd = 0L
         dealerScheduled = false
