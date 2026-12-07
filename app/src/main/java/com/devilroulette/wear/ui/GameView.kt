@@ -281,6 +281,12 @@ class GameView(context: Context) : View(context) {
             }
         }
         // 点空白处等同于确认，方便小表盘误触
+        advance()
+        invalidate()
+        return true
+    }
+
+    private fun advance() {
         when (engine.phase) {
             Phase.ROUND_INTRO -> {
                 engine.beginRound()
@@ -293,8 +299,6 @@ class GameView(context: Context) : View(context) {
             Phase.GAME_OVER -> engine.reset()
             else -> Unit
         }
-        invalidate()
-        return true
     }
 
     private fun handle(action: Action) {
@@ -311,21 +315,18 @@ class GameView(context: Context) : View(context) {
                     afterFire()
                 }
             }
-            Action.CONFIRM -> when (engine.phase) {
-                Phase.ROUND_INTRO -> {
-                    engine.beginRound()
-                    scheduleDealer()
-                }
-                Phase.RESULT -> {
-                    engine.acknowledgeResult()
-                    scheduleDealer()
-                }
-                Phase.GAME_OVER -> engine.reset()
-                else -> Unit
-            }
+            Action.CONFIRM -> advance()
             else -> {
                 val index = action.ordinal - Action.ITEM0.ordinal
-                if (index in itemTypes.indices) engine.useItem(itemTypes[index])
+                if (index in itemTypes.indices &&
+                    engine.phase == Phase.AIM &&
+                    engine.turn == GameEngine.TURN_PLAYER
+                ) {
+                    engine.useItem(itemTypes[index])
+                } else {
+                    // 非玩家瞄准阶段点道具栏，等同于点确认，避免小表盘上出现"点了没反应"。
+                    advance()
+                }
             }
         }
     }
